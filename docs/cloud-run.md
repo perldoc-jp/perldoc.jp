@@ -97,22 +97,22 @@ perldoc.jp を Google Cloud Run で動かすための構成と、初期セット
   汎用名) やクローラの正当なリクエスト (`/sitemap.xml`) は含めない。アプリの
   ルートに当たって DB を引いた結果の 404 (`/pod/WWW::SourceForge` など) は
   この対象ではなく、従来どおり origin まで届く (issue #89)。
-- `--allow-unauthenticated` のため `<service>.run.app` の URL 自体は公開のままで、
-  Cloudflare を経由しない直アクセスにはエッジキャッシュもレートリミットも
-  及ばない。直アクセス側の実質的な上限装置は max-instances (=3) である。ただし
-  Cloud Run はトラフィックスパイクやリビジョン切替中の新旧重複などで設定値を
-  一時的に超えることがあるため、絶対的なコスト上限ではなく主要な緩和策として
-  扱う (完全に塞ぐには LB + ingress 制限が必要で、本構成のコスト方針とは
-  釣り合わない)。
-- 同じ理由で、**アプリは `X-Forwarded-*` を誰からでも信用する状態にある**。
-  app.psgi は `Plack::Middleware::ReverseProxy` を無条件で有効にしているため、
-  run.app へ直接 `X-Forwarded-Host: evil.example` を送れば Location をその
-  ホストに向けられる。Worker 側でクライアント由来の `X-Forwarded-*` を
-  一掃しているので perldoc.jp 経由では起こらないが、run.app 経由の経路は
-  残る。攻撃者が汚染できるのは自分のリクエストへの応答だけ (ブラウザは
-  ナビゲーションでこれらのヘッダを送れない) で、run.app のホスト名には
-  phishing 価値も無いため現状は許容している。塞ぐなら Worker が付ける
-  共有ヘッダを条件に `enable_if` でミドルウェアを限定する。
+- **Cloud Run は IAM 認証付きで動かす** (`allUsers` に `run.invoker` を与えない)。
+  `<service>.run.app` を呼べるのは呼び出し用のサービスアカウントだけで、Worker は
+  federated_credentials binding を通して、鍵を持たずにその SA の ID トークンを
+  付ける (§10 の「Cloud Run の IAM 認証」)。Cloudflare を経由しない直アクセスは
+  Cloud Run のフロントエンドが 403 で断り、コンテナには届かない。エッジキャッシュと
+  レートリミットを迂回して diff などをオリジンに計算させる経路は無い。
+  max-instances (=3) は Worker 経由の負荷に対する上限装置として残る。Cloud Run は
+  トラフィックスパイクやリビジョン切替中の新旧重複などで設定値を一時的に超える
+  ことがあるため、絶対的なコスト上限ではなく主要な緩和策として扱う。
+- **アプリは `X-Forwarded-*` を無条件に信用する**。app.psgi は
+  `Plack::Middleware::ReverseProxy` を無条件で有効にしている。これが成り立つのは、
+  アプリへ届くリクエストが Worker 経由のものだけで (上の IAM 認証)、Worker が
+  クライアント由来の `X-Forwarded-*` を一掃してから確定値を付けるためである。
+  IAM 認証を外す (`allUsers` に `run.invoker` を戻す) と、run.app へ直接
+  `X-Forwarded-Host: evil.example` を送って Location をそのホストへ向けられる
+  状態に戻る。
 
 ## 初期セットアップ (一度だけ)
 
@@ -210,7 +210,8 @@ API 有効化時に自動で作られプロジェクトレベルの `roles/run.s
 
 サービス単位で IAM を付与する (§5) には、リソースとしてのサービスが先に存在している
 必要がある。Artifact Registry にはまだイメージが無いので、Google が公開している
-プレースホルダイメージで作る。
+プレースホルダイメージで作る。サービスは非公開 (IAM 認証付き) で作り、Worker からの
+呼び出しは §10 の「Cloud Run の IAM 認証」で許可する。
 
 ```sh
 gcloud run deploy perldoc-jp \
@@ -226,7 +227,7 @@ gcloud run deploy perldoc-jp \
   --cpu-boost \
   --timeout 60 \
   --port 8080 \
-  --allow-unauthenticated
+  --no-allow-unauthenticated
 ```
 
 - `--concurrency` と `--set-env-vars STARLET_MAX_WORKERS=` は同じ値を渡す。
@@ -236,13 +237,14 @@ gcloud run deploy perldoc-jp \
   `--set-env-vars` は列挙外の既存変数を消す。必要な環境変数はこの 1 つで
   完全列挙なので、dashboard 等で一時的に足された変数がデプロイをまたいで
   残らない (設定の情報源をこのコマンドに一本化する)。
-- deploy.yml も `--image` と `--allow-unauthenticated` 以外は同じフラグ一式を毎回
-  指定しているため、サービス設定はデプロイの実行順序に関わらず毎回同じ値に
-  戻る。`--allow-unauthenticated` (= allUsers への run.invoker 付与) だけは
-  この初回作成時のみで、以後のデプロイは IAM に触れない。デプロイ用 SA (§5) が
-  IAM を書き換えられる権限を持たないためで、公開設定が消えた場合は自己修復
-  されず §8 の確認で検出する。設定を変えるときは deploy.yml 側も合わせて
-  更新すること。
+- deploy.yml も `--image` と `--no-allow-unauthenticated` 以外は同じフラグ一式を
+  毎回指定しているため、サービス設定はデプロイの実行順序に関わらず毎回同じ値に
+  戻る。IAM だけは別で、`--no-allow-unauthenticated` (= allUsers に run.invoker を
+  与えない) を指定するのはこの初回作成時のみ、以後のデプロイは IAM に触れない。
+  デプロイ用 SA (§5) が IAM を書き換えられる権限を持たないためである。
+  呼び出し用 SA の run.invoker (§10) が消えた場合も、allUsers が足された場合も
+  自己修復されないので、§8 の確認で検出する。設定を変えるときは deploy.yml 側も
+  合わせて更新すること。
 - ただし、この自己修復が働くのは `gcloud run deploy` を実際に実行した run に
   限る。稼働中のリビジョンが指す digest とビルドした digest が一致する run は
   デプロイのステップ自体を飛ばすため (#85)、ダッシュボード等で変えられた設定は
@@ -263,8 +265,8 @@ PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectN
 SA=perldoc-jp-deployer@${PROJECT_ID}.iam.gserviceaccount.com
 
 # リビジョンの作成・トラフィック切替。IAM ポリシーの変更 (setIamPolicy) は
-# 含まない。公開設定 (allUsers の run.invoker) は §4 の初回作成時に一度だけ
-# 設定され、デプロイはそれに触れない
+# 含まない。誰がサービスを呼べるか (run.invoker) は §4 と §10 で一度だけ
+# 設定し、デプロイはそれに触れない
 gcloud run services add-iam-policy-binding perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" \
   --member="serviceAccount:$SA" --role=roles/run.developer
@@ -364,20 +366,29 @@ Data Access ログは課金対象のため、有効化後にログ量を確認�
 認証情報 (Cloudflare API トークン) に加え、Cloud Run の URL の構成要素になる
 識別子と、それと相関する識別子も secret として扱う。URL は
 `https://<SERVICE>-<PROJECT_NUMBER>.<REGION>.run.app` という決まった形なので、
-構成要素が揃えば導ける。これは認証ではなく、公開 URL の発見可能性を下げる
-補助的な対策で、URL が第三者に知られた時点で効果を失う (§10 の「run.app への
-直アクセス」)。`SERVICE=perldoc-jp` と region は既にリポジトリ履歴で公開なので
-secret にしない (今から隠しても効果がない)。
+構成要素が揃えば導ける。これは認証ではない。Cloud Run の入口を守るのは IAM 認証
+(§10 の「Cloud Run の IAM 認証」) で、URL を知られても呼び出せない。識別子の
+秘匿は、その設定が誤って外れたときに見つかりにくくするための補助的な対策として
+続ける (§10 の「run.app への直アクセス」)。`SERVICE=perldoc-jp` と region は既に
+リポジトリ履歴で公開なので secret にしない (今から隠しても効果がない)。
 
 | 値 | 置き場所 |
 |---|---|
 | `GCP_PROJECT_ID` | environment `gcp-production` の secret |
 | `GCP_PROJECT_NUMBER` | environment `gcp-production` の secret。ログに出る project number (service URL 内を含む) のマスクにも使われる |
 | `CLOUDFLARE_ACCOUNT_ID` | repository variable (認証情報でも URL の構成要素でもない) |
-| `CLOUD_RUN_URL` | environment `cloudflare-production` の secret (§10 の Worker のオリジン) |
+| `CLOUD_RUN_URL` | environment `cloudflare-production` の secret (§10 の Worker のオリジン)。末尾スラッシュ無しで置く |
+| `CLOUD_RUN_WIF_PROVIDER` | environment `cloudflare-production` の secret。Worker が Cloud Run を呼ぶ binding の Workload Identity provider (§10 の「Cloud Run の IAM 認証」)。資格情報ではないが project number を含む |
+| `CLOUD_RUN_INVOKER_SA` | environment `cloudflare-production` の secret。同じ binding が名乗る呼び出し用 SA の email。資格情報ではないが project ID を含む |
 | `CLOUDFLARE_API_TOKEN` | environment `cloudflare-production` の secret |
 | `CLOUDFLARE_ZONE_ID` | repository variable (認証情報でも URL の構成要素でもない) |
 | `CLOUDFLARE_CACHE_PURGE_TOKEN` | environment `cloudflare-cache-purge` の secret (§10 の purge ジョブ) |
+
+Worker の WORKER_ID (§10 の「Cloud Run の IAM 認証」) は、`CLOUDFLARE_ACCOUNT_ID` と
+同じく secret にしない。wrangler が deploy のログに Issuer (account ID を含む) と
+`Subject` (WORKER_ID) として出すので、deploy-worker.yml の公開されたログから読める。
+この 2 つは Cloudflare が署名する OIDC トークンの発行者と主体の名前で、値を知って
+いてもそのトークンは作れない。
 
 environment `master-write` は secret を持たない。deploy.yml の years ジョブが
 `data/years.pl` を master へ直接 push するので、その ref を master に限定する
@@ -420,6 +431,8 @@ done
 gh secret set GCP_PROJECT_ID --env gcp-production
 gh secret set GCP_PROJECT_NUMBER --env gcp-production
 gh secret set CLOUD_RUN_URL --env cloudflare-production
+gh secret set CLOUD_RUN_WIF_PROVIDER --env cloudflare-production
+gh secret set CLOUD_RUN_INVOKER_SA --env cloudflare-production
 gh secret set CLOUDFLARE_API_TOKEN --env cloudflare-production
 gh secret set CLOUDFLARE_CACHE_PURGE_TOKEN --env cloudflare-cache-purge
 
@@ -588,7 +601,7 @@ data transfer out にあたるが、手動の経路でしか起きないので�
 ```
 
 デプロイする。フラグは §4 および deploy.yml と同一で、`--image` だけが変わる
-(`--allow-unauthenticated` は §4 の初回作成のみ):
+(`--no-allow-unauthenticated` は §4 の初回作成のみ):
 
 ```sh
 gcloud run deploy perldoc-jp \
@@ -606,20 +619,43 @@ gcloud run deploy perldoc-jp \
   --port 8080
 ```
 
-デプロイ後の確認:
+デプロイ後の確認。run.app は IAM 認証付きなので、操作者自身の ID トークンを付けて
+呼ぶ。操作者のアカウントに、このサービスを呼ぶ権限 (`run.routes.invoke`。
+`roles/run.invoker` などが含む) が要る。403 になる場合は、確認のあいだだけ自分に
+`roles/run.invoker` を付け、確認が済んだら外す。付けたままにすると、Worker を
+経由せずに (エッジキャッシュとレートリミットを通らずに) オリジンを呼べる主体が
+個人のアカウントに残る:
+
+```sh
+ME="user:$(gcloud config get-value account)"
+
+# 付ける (反映には数分かかることがある)
+gcloud run services add-iam-policy-binding perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" --member="$ME" --role=roles/run.invoker
+
+# 下の確認が済んだら外す
+gcloud run services remove-iam-policy-binding perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" --member="$ME" --role=roles/run.invoker
+```
+
+確認する内容は次のとおり:
 
 ```sh
 URL=$(gcloud run services describe perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')
+AUTH="Authorization: Bearer $(gcloud auth print-identity-token)"
 
-curl -fsS "$URL/" | grep 'perldoc.jp' > /dev/null
-curl -fsS -o /dev/null "$URL/docs/perl/perl.pod"
-curl -fsS "$URL/translators" | grep '年</h2>' > /dev/null
-curl -fsS "$URL/static/docs.json" | grep 'Acme::Bleach' > /dev/null
-curl -fsS -o /dev/null "$URL/favicon.ico"
+curl -fsS -H "$AUTH" "$URL/" | grep 'perldoc.jp' > /dev/null
+curl -fsS -H "$AUTH" -o /dev/null "$URL/docs/perl/perl.pod"
+curl -fsS -H "$AUTH" "$URL/translators" | grep '年</h2>' > /dev/null
+curl -fsS -H "$AUTH" "$URL/static/docs.json" | grep 'Acme::Bleach' > /dev/null
+curl -fsS -H "$AUTH" -o /dev/null "$URL/favicon.ico"
 # runtime の allowlist COPY の列挙漏れ検出 (toc.txt / toc-var.txt)
-curl -fsS -o /dev/null "$URL/index/core"
-curl -fsS -o /dev/null "$URL/index/variable"
+curl -fsS -H "$AUTH" -o /dev/null "$URL/index/core"
+curl -fsS -H "$AUTH" -o /dev/null "$URL/index/variable"
+
+# 認証なしの直アクセスが断られること (403)
+curl -sS -o /dev/null -w '%{http_code}\n' "$URL/"
 
 # ランタイム SA はロールを持たないので、アプリケーションログが
 # Cloud Logging に届いていることをここで確かめておく
@@ -627,9 +663,10 @@ gcloud logging read \
   'resource.type="cloud_run_revision" AND resource.labels.service_name="perldoc-jp"' \
   --project="$PROJECT_ID" --limit=20 --freshness=10m
 
-# デプロイは IAM に触れないため、初回作成時 (§4) の allUsers run.invoker と、
-# デプロイ用 SA の run.developer (§5) が残っていることを確認する。
-# allUsers が消えていた場合は自己修復されない (§5 のコメント参照)
+# デプロイは IAM に触れないため、呼び出し用 SA の run.invoker (§10) と
+# デプロイ用 SA の run.developer (§5) が残っていること、allUsers と
+# allAuthenticatedUsers が居ないことを確認する。どれが崩れても自己修復されない。
+# 上で自分に付けた run.invoker が残っていないことも、ここで見る
 gcloud run services get-iam-policy perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION"
 ```
@@ -769,10 +806,21 @@ Cache Rules) の条件は、ビルダーを使わず **Edit expression** に式�
   Worker の secret として注入する (`--secrets-file`)。値は environment
   `cloudflare-production` の secret `CLOUD_RUN_URL` (§7)。Cloudflare 側でも
   暗号化 binding になり、dashboard や Wrangler から値は表示されない。
+  ただし同じ URL は次項の binding の `target_url` にも入り、こちらは secret では
+  ない設定値である (wrangler は deploy のログにそのまま出す)。Cloudflare 側での
+  秘匿は `ORIGIN` という変数にしか及ばないので、URL は Cloudflare のアカウントで
+  Worker の設定を読める者には見えるものとして扱う。
   形式は `worker/src/origin.js` が
   検証する (https / `.run.app` のホスト名 / 資格情報・ポート・パス・クエリ無し)。
   Worker 本体とデプロイ手順の両方が同じ検証を通すので、設定ミスはデプロイの時点で
   落ちる
+- オリジンへの `fetch()` は federated_credentials binding (`env.CLOUD_RUN`) を
+  通す。binding が ID トークンを付けるので、Worker のコードも設定も資格情報を
+  持たない (下の「Cloud Run の IAM 認証」)。binding の宣言は wrangler.jsonc に
+  置かず、`scripts/deploy.sh` がデプロイのたびに `scripts/render-config.mjs` で
+  足した設定を書き出して wrangler へ渡す。binding の値が §7 の分類で secret に
+  当たり、wrangler の設定ファイルは環境変数を展開しないためである。binding の
+  無い Worker は素の `fetch()` へフォールバックせず、全リクエストを 502 にする
 - origin 側の障害や設定ミスは 502 にして、`cf-ray`・パス・例外の種類を
   構造化ログに出す。ログは Workers Logs で見る (wrangler.jsonc の `observability`。
   正常なリクエスト 1 件ごとのログは保存件数を消費するだけなので切ってある)
@@ -815,12 +863,18 @@ exact な devDependency で、`worker/package-lock.json` が依存グラフ全�
     --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')
   export ORIGIN
 
+  # Worker が Cloud Run を呼ぶ binding の値 (「Cloud Run の IAM 認証」で作るもの)
+  PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+  export GCP_WORKLOAD_IDENTITY_PROVIDER="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/workers/providers/cloudflare"
+  export GCP_INVOKER_SERVICE_ACCOUNT="perldoc-jp-invoker@${PROJECT_ID}.iam.gserviceaccount.com"
+
   ./scripts/deploy.sh production
 )
 ```
 
 `scripts/deploy.sh` が wrangler の argv (絶対 `--config`・environment selector・
-検証済み `ORIGIN` の注入・`--offline`) を組み立てる。`production` は
+検証済み `ORIGIN` の注入・Cloud Run 呼び出し用 binding を足した設定・`--offline`) を
+組み立てる。`production` は
 `wrangler.jsonc` の top-level、`staging` は named environment を指す。
 `--env` を省くと `CLOUDFLARE_ENV` で環境が選ばれてしまうため、selector は
 必ず明示している。
@@ -840,9 +894,263 @@ d1 / pages / ssl_certs / queues など Workers Scripts を大きく超える wri
 され得る。`wrangler whoami` で状態を確認し、残っているセッションは
 logout しておく。
 
-Worker の通常変数は `wrangler.jsonc` で、secret (ORIGIN) は `scripts/deploy.sh` で
-定義する。dashboard で追加した通常変数は次回のデプロイで消える。secret は
+Worker の通常変数は `wrangler.jsonc` で、secret (ORIGIN) と Cloud Run 呼び出し用の
+binding は `scripts/deploy.sh` で定義する。`wrangler.jsonc` を直接
+`wrangler deploy` すると binding の無い Worker になり、全リクエストが 502 になる。dashboard で追加した通常変数は次回のデプロイで消える。secret は
 デプロイごとに `--secrets-file` で再登録され、列挙外の既存 secret は消えない。
+
+#### Cloud Run の IAM 認証
+
+Cloud Run は `allUsers` に `run.invoker` を与えずに動かし、Worker だけが呼べるように
+する。Worker 側は Cloudflare の federated_credentials binding
+(<https://developers.cloudflare.com/workers/configuration/federated-credentials/google-cloud/>)
+を使い、鍵や共有シークレットをどこにも置かない。
+
+1. Cloudflare が Worker ごとの OIDC トークンを発行する。issuer は
+   `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated`、`sub` は
+   `worker:<WORKER_ID>`
+2. binding がそれを Google の STS で交換し、呼び出し用 SA
+   (`perldoc-jp-invoker`) を名乗って、audience が Cloud Run の URL の ID トークンを得る
+3. binding がその ID トークンを `X-Serverless-Authorization` に載せて、`target_url`
+   (= `ORIGIN`) のホストへだけリクエストを送る。Cloud Run は `Authorization` の
+   代わりにこのヘッダーを検査する。クライアントが同名のヘッダーを送っても
+   binding が落とす
+
+トークンは Worker のコードから見えない。ID トークンの有効期間は 1 時間で、
+Cloudflare 側が 55 分キャッシュする。GitHub Actions の WIF (§5) と同じ仕組みの
+Cloudflare 版にあたるが、pool は分ける (issuer も、信頼する主体も別)。
+
+この機能は 2026-12 時点でオープンベータである。料金は公開されていない。
+wrangler は `federated_credentials` を扱える版が要る。必要な最小の版は Cloudflare の
+ドキュメントに書かれていない。配布物を読んだ限りでは、4.172.1 はこの設定を知らず、
+4.173.1 は設定を受け付けるが、この binding だけの Worker では deploy のログに
+`Subject` (下の「WORKER_ID の調べ方」) を出さず、4.175.0 は両方に対応している。
+このリポジトリは 4.175.0 に固定している。
+
+**GCP 側の設定 (一度だけ)**。必要な API (iam / iamcredentials / sts) は §1 で
+有効化済み。
+
+```sh
+CLOUDFLARE_ACCOUNT_ID=...   # §7 の repository variable と同じ値
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+
+gcloud iam workload-identity-pools create workers \
+  --project="$PROJECT_ID" \
+  --location=global \
+  --display-name='Cloudflare Workers'
+
+# issuer は /federated 付きだけを信頼する。付かないほう
+# (https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>) は oidc_tokens binding の
+# issuer で、Worker のコードが生のトークンを取り出せる。そちらまで信頼すると、
+# Worker をデプロイできる者がトークンを持ち出して Worker の外から Cloud Run を
+# 呼べるようになる。
+#
+# attribute-condition は execution だけにし、どの Worker を通すかは下の
+# principal:// の付与で決める。issuer はアカウント単位なので、同じ Cloudflare
+# アカウントの他の Worker もこの pool の主体にはなれるが、ロールを持たない
+# 主体は何もできない。Preview (execution == 'preview') は通さない
+gcloud iam workload-identity-pools providers create-oidc cloudflare \
+  --project="$PROJECT_ID" \
+  --location=global \
+  --workload-identity-pool=workers \
+  --display-name='Cloudflare Workers Federated' \
+  --issuer-uri="https://oidc.cloudflare.com/accounts/${CLOUDFLARE_ACCOUNT_ID}/federated" \
+  --attribute-mapping="google.subject=assertion.sub" \
+  --attribute-condition="assertion.execution == 'deployed'"
+
+# 呼び出し用 SA。ランタイム SA (§3) やデプロイ用 SA (§5) を使い回さない。
+# 持たせるのは、このサービスの run.invoker だけ
+gcloud iam service-accounts create perldoc-jp-invoker \
+  --project="$PROJECT_ID" \
+  --display-name='perldoc.jp Cloud Run invoker (Cloudflare Worker)'
+
+INVOKER_SA=perldoc-jp-invoker@${PROJECT_ID}.iam.gserviceaccount.com
+
+gcloud run services add-iam-policy-binding perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" \
+  --member="serviceAccount:$INVOKER_SA" --role=roles/run.invoker
+
+# Worker に SA を名乗らせる。sub は完全一致で書く (principalSet や前方一致で
+# 広げない)。本番と staging は別の Worker なので、WORKER_ID ごとに 1 回ずつ実行する
+WORKER_ID=...   # 下の「WORKER_ID の調べ方」
+gcloud iam service-accounts add-iam-policy-binding "$INVOKER_SA" \
+  --project="$PROJECT_ID" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/workers/subject/worker:${WORKER_ID}"
+```
+
+§7 の secret に置く値:
+
+- `CLOUD_RUN_WIF_PROVIDER`:
+  `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/workers/providers/cloudflare`
+  (project は ID ではなく number。`//iam.googleapis.com/` は付けない)
+- `CLOUD_RUN_INVOKER_SA`: `perldoc-jp-invoker@<PROJECT_ID>.iam.gserviceaccount.com`
+
+形式は `worker/scripts/render-config.mjs` が検証し、合わなければ wrangler を
+呼ばずにデプロイが落ちる。wrangler は deploy のログに `target_url` と、provider の
+リソース名を含む audience を出す。GitHub のマスクは secret の完全一致にしか
+働かないので、3 つの値 (`CLOUD_RUN_URL` を含む) は受け取った文字列のまま設定へ
+書かれる。`CLOUD_RUN_URL` に末尾スラッシュを付けるとデプロイが落ちるのはこのため。
+同じログには Issuer (Cloudflare の account ID を含む) と `Subject` (WORKER_ID) も
+出る。この 2 つは secret として扱わない (§7)。
+
+**WORKER_ID の調べ方**。Worker の名前ではなく、初回デプロイで割り当てられる不変の
+ID で、名前を変えても変わらないが、Worker を削除して作り直すと変わる。
+
+- binding 付きでデプロイした後なら、wrangler の deploy のログに
+  `Subject: worker:<WORKER_ID>` と出る
+- デプロイの前に知るには API を引く。binding 無しで稼働中の本番の Worker は、
+  この方法でしか調べられない (トークンは §7 の `CLOUDFLARE_API_TOKEN` と
+  同じ権限のもの。実値をコマンドラインに書かない理由は「Worker」の節と同じ):
+  ```bash
+  (
+    set -euo pipefail
+    export CLOUDFLARE_ACCOUNT_ID=...
+    printf 'CLOUDFLARE_API_TOKEN: ' >&2
+    IFS= read -r -s CLOUDFLARE_API_TOKEN
+    printf '\n' >&2
+    # 本番は perldoc-jp、staging は perldoc-jp-staging
+    curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+      "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/services/perldoc-jp" \
+      | jq -r '.result.default_environment.script.tag'
+  )
+  ```
+  これは wrangler が上の `Subject` を表示するときに引くのと同じ API である。
+  Cloudflare のドキュメント
+  (<https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-identity/>)
+  が案内しているのは別の API (`.../workers/workers/<Worker の名前>` の `.result.id`) で、
+  2 つが同じ値を返すことはこのリポジトリでは確かめていない。本番の付与に使う前に、
+  staging でこの調べ方を検証する (下の切り替え手順の 3)
+
+staging の Worker は「動作確認」の最後で削除するので、作り直すたびに WORKER_ID が
+変わる。新しい ID に `roles/iam.workloadIdentityUser` を付け直し、古い ID の付与は
+`remove-iam-policy-binding` で消す。付与が反映されるまでの数分、staging は 502 を返す。
+
+**公開のサービスから切り替える手順**。Worker が binding 経由で呼ぶようになっても、
+`allUsers` の `run.invoker` が残っている間は従来どおり誰でも呼べる。公開を外すのは
+最後にする。
+
+1. 上の「GCP 側の設定」を、本番の WORKER_ID について済ませる。WORKER_ID は API で
+   調べる
+2. §7 の secret (`CLOUD_RUN_WIF_PROVIDER` / `CLOUD_RUN_INVOKER_SA`) を置く。
+   これが無いと deploy-worker.yml はデプロイの前に落ちる (稼働中の Worker は
+   そのまま残る)
+3. staging へデプロイし (「動作確認」)、staging の WORKER_ID に
+   `roles/iam.workloadIdentityUser` を付けて、「動作確認」の curl を一通り通す。
+   そのうえで次の 3 点を確かめる。1 つでも欠けたら本番へは入れない
+   - **WORKER_ID の調べ方が正しいこと**。staging の付与には API で調べた値を使い、
+     それが deploy のログの `Subject` と一致することを見る。その値の付与で staging が
+     200 を返せば、API の値が実際のトークンの `sub` と同じだと分かる。食い違う場合は
+     1 で本番に付けた値も誤っているので、4 へ進まない
+   - **内側のキャッシュが binding 越しの `fetch()` でも使われること**
+     (`probe b` に `age` が付く)。`cf.cacheEverything` / `cacheTtlByStatus` が binding の
+     `fetch()` でも解釈されることは Cloudflare のドキュメントに明記が無い。使われて
+     いなければ、外側の MISS がすべて Cloud Run へ届く
+   - **purge が、binding 越しに保存した内側のキャッシュも消すこと**
+     (`probe c` に `age` が付かない)。消えなければ、Cloud Run のデプロイの後も
+     古い応答が最大 24 時間残る
+4. 本番の Worker をデプロイする (master への merge、または手元から)。新しい version は
+   外側のキャッシュが空の状態で始まり (wrangler.jsonc の `cross_version_cache`)、
+   binding が失敗したときに素の `fetch()` へ切り替える経路も無い。binding が
+   資格情報を得られなければ、Worker に届いたリクエストは 502 になる (内側の
+   キャッシュに残っている URL がそのときも返るかは確かめていない)。そのため、
+   Worker を前の version へ戻す手段 (「運用」の「Worker のロールバック」) をすぐ
+   実行できる状態にしてからデプロイする。具体的には、手元で `npm ci` を済ませ、
+   稼働中の version の ID (binding を使わない最後の version) を
+   `wrangler deployments list` で控えておく。デプロイの直後に、キャッシュに無い
+   URL で 200 を確認する:
+   ```sh
+   curl -sS -o /dev/null -w '%{http_code}\n' "https://perldoc.jp/about?iam-check=$(date +%s)"
+   ```
+   502 なら下の「戻し方」に従う。200 が確かめているのは、binding が ID トークンを
+   得て Cloud Run が応答したところまでである。`allUsers` が残っている間は Cloud Run が
+   誰からのリクエストも通すので、呼び出し用 SA の `run.invoker` はこの時点では
+   試されていない
+5. 公開を外す。その前に、`roles/run.invoker` の members に呼び出し用 SA
+   (`serviceAccount:perldoc-jp-invoker@...`) が居ることを確かめる。居ないまま外すと、
+   全リクエストが 403 になる:
+   ```sh
+   gcloud run services get-iam-policy perldoc-jp \
+     --project="$PROJECT_ID" --region="$REGION"
+   ```
+   確かめたら外す。反映には数分かかることがある:
+   ```sh
+   gcloud run services remove-iam-policy-binding perldoc-jp \
+     --project="$PROJECT_ID" --region="$REGION" \
+     --member=allUsers --role=roles/run.invoker
+   ```
+6. 4 の curl をもう一度通し (クエリが変わるのでキャッシュに当たらない)、§8 の
+   「認証なしの直アクセスが断られること」と `get-iam-policy` の確認を行う。反映を
+   待つ数分のあいだは、curl を繰り返して 200 が続くことを見る
+
+**戻し方**。症状によって、戻すものが違う。
+
+切り替えの後に 502 が返るなら、binding が資格情報を得られていない可能性が高い。
+Workers Logs の `proxy failed` に残るコードを下の表で引いて確かめる。この失敗は
+リクエストが Cloud Run に届く前に起きているので、公開を戻しても直らない。原因が
+すぐ直せるものなら直す (`gcp_impersonation_denied` は、付与して数分待てば直る)。
+そうでなければ、Worker を binding を使わない前の version へ戻す (「運用」の
+「Worker のロールバック」)。前の version は素の `fetch()` で Cloud Run を呼ぶ。
+5 で公開を外した後であれば、先に下のコマンドで公開を戻し、反映を待ってから
+Worker を戻す。順序が逆だと、戻した Worker のリクエストがすべて Cloud Run に
+403 で断られる。
+
+5 の後に 403 や 401 が返るなら、Cloud Run の IAM が Worker のリクエストを断って
+いる。まず公開を戻す。Worker は binding を使ったままで動く:
+
+```sh
+gcloud run services add-iam-policy-binding perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" \
+  --member=allUsers --role=roles/run.invoker
+```
+
+公開を戻した状態は切り替えの前と同じである。呼び出し用 SA の `run.invoker` が
+付いているか (下の表) を確かめ、原因を直してから 5 をやり直す。
+
+**障害の見え方**。binding 自身の失敗は、先頭に安定したコードを持つ例外になる。
+Worker はそれを 502 にして、コードを Workers Logs の `proxy failed` の `error` に
+残す (メッセージに含まれる project number と SA の email は Worker が削る)。
+Cloud Run が返した応答は、4xx / 5xx でもそのままクライアントへ返る。このうち
+401 と 403 は、応答を変えないまま Workers Logs に `origin denied the request` として
+status を残す。403 はアプリの側 (static のミドルウェアが不正な path を断るとき) も
+返すので、502 には変えない。大半のリクエストで出ていれば、断っているのは
+Cloud Run の IAM である。
+
+| 症状 | 原因 |
+|---|---|
+| 502、`CLOUD_RUN binding is not configured` | binding の無い Worker がデプロイされている (`wrangler.jsonc` を直接 deploy した) |
+| 502、`gcp_identity_provider_invalid` | `CLOUD_RUN_WIF_PROVIDER` の指す provider が存在しないか、無効になっている |
+| 502、`gcp_exchange_denied` | STS がトークンの交換を断った。provider の issuer (`/federated` 付きか)、audience、attribute-condition (Preview から呼んでいないか) のどれかが合っていない。メッセージに照合された `iss` / `aud` / `sub` が出る |
+| 502、`gcp_impersonation_denied` | その WORKER_ID に呼び出し用 SA の `roles/iam.workloadIdentityUser` が無い (Worker を作り直した、付与の反映待ちの数分) |
+| 502、`gcp_unavailable` | Google の STS / IAM Credentials が 5xx / 429 を返したか、5 秒で応答しなかった。再試行で直り得る |
+| 502、`gcp_host_not_allowed` | `fetch()` の宛先が `target_url` のホストと違う。どちらも `ORIGIN` から作るので、通常は起きない |
+| 403 (Google のエラーページ) がそのまま返り、Workers Logs に `origin denied the request` が残る | 呼び出し用 SA にこのサービスの `run.invoker` が無い |
+
+502 と 403 は保存されないので (エッジキャッシュ)、直れば次のリクエストから戻る。
+外側のキャッシュに残っている URL は、その間も `STALE` を含めて応答し続ける。
+Cloud Run が 401 を返した場合、binding は次のリクエストで ID トークンを取り直す
+(1 分に 1 回まで)。
+
+トークンの交換 (STS の `ExchangeToken` と IAM Credentials の `GenerateIdToken`) は、
+§6 で有効にした Data Access 監査ログに残る想定でいる。ただし `GenerateIdToken` が
+`ADMIN_READ` の区分で記録されることは、Google のドキュメントでは確かめられて
+いない。切り替えの後に、実際に記録されていることとログ量を確認する。Cloudflare 側の
+キャッシュの単位が公開されておらず、交換の頻度を事前に見積もれないためでもある:
+
+```sh
+gcloud logging read \
+  'logName:"cloudaudit.googleapis.com%2Fdata_access" AND protoPayload.serviceName=("sts.googleapis.com" OR "iamcredentials.googleapis.com")' \
+  --project="$PROJECT_ID" --freshness=1h --limit=20 \
+  --format='value(timestamp, protoPayload.serviceName, protoPayload.methodName)'
+```
+
+`GenerateIdToken` が出ていなければ、§6 の設定 (`ADMIN_READ` だけ) では記録されない
+区分だということになる。
+
+**手元の開発**。binding は Cloudflare 上でしか資格情報を得られず、ローカルの
+workerd では `fetch()` が失敗する。`wrangler dev` はオリジンに届かない。Worker の
+確認は `npm test` (binding を偽物に差し替える単体テストと、実 workerd で binding を
+スタブの Worker に差し替える統合テスト) と staging で行う。
 
 #### DNS
 
@@ -892,7 +1200,8 @@ Redirect Rules だけで処理される。
   collapsing)。キャッシュは Worker 単位かつ Worker の version 単位
   (`cross_version_cache` は既定の false) なので、Worker のデプロイごとに空から
   始まる。Cloud Run 側のデプロイでは消えない。
-- **内側: `fetch()` の cf 設定**。Worker は全パスの GET/HEAD のサブリクエストに
+- **内側: `fetch()` の cf 設定**。Worker は全パスの GET/HEAD のサブリクエスト
+  (binding `env.CLOUD_RUN` 越しの `fetch()`。「Cloud Run の IAM 認証」) に
 
   ```js
   cf: {
@@ -1076,7 +1385,9 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
    `wrangler.jsonc` の `env.staging` が `staging.perldoc.jp` を Custom Domain
    として作り、`NOINDEX` も設定ファイル側で与える (Worker が
    `X-Robots-Tag: noindex, nofollow` を足し、本番と重複した内容が検索結果に
-   出るのを防ぐ)
+   出るのを防ぐ)。staging の Worker を新しく作った場合は、deploy のログの
+   `Subject: worker:<WORKER_ID>` を呼び出し用 SA に付与するまで全リクエストが
+   502 になる (「Cloud Run の IAM 認証」)
 3. 確認する:
    ```sh
    BASE=https://staging.perldoc.jp
@@ -1232,6 +1543,15 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
        --config "$PWD/wrangler.jsonc" --env staging
    )
    ```
+   Worker を消したら、その WORKER_ID に付けた `roles/iam.workloadIdentityUser` も
+   外す (「Cloud Run の IAM 認証」の付与のコマンドを、`add-iam-policy-binding` から
+   `remove-iam-policy-binding` に変えて実行する)。次に staging を作るときは
+   WORKER_ID が変わるので、残しても再利用されない。WORKER_ID を控えていなければ、
+   付与の一覧から本番の WORKER_ID ではないものを選ぶ:
+   ```sh
+   gcloud iam service-accounts get-iam-policy \
+     "perldoc-jp-invoker@${PROJECT_ID}.iam.gserviceaccount.com" --project="$PROJECT_ID"
+   ```
 
 www/new の Redirect Rule は本番のホスト名にしか書けないため、staging では確認できない。
 本番では「動作確認」の curl を `BASE=https://perldoc.jp` で回し、加えて
@@ -1242,28 +1562,36 @@ www/new の Redirect Rule は本番のホスト名にしか書けないため、
 
 #### run.app への直アクセス
 
-`--allow-unauthenticated` のため `<service>.run.app` は公開のままで、Worker を
-経由しないアクセスにはキャッシュもレートリミットも及ばない (「構成の概要」のとおり
-実質的な上限装置は max-instances)。エッジキャッシュは二層とも Worker に
-属する (外側は Worker の手前、内側は Worker の `fetch()` に付く設定) ため、
-この経路では diff を含む全パスが毎回オリジンで計算される。
+Cloud Run は IAM 認証付きなので (「Cloud Run の IAM 認証」)、`<service>.run.app` へ
+Worker を経由せずに届いたリクエストは、Cloud Run のフロントエンドが 403 で断る。
+コンテナには届かないため、エッジキャッシュとレートリミットを迂回して diff などを
+毎回オリジンに計算させることも、`X-Forwarded-Host` を自由に送って `Location` の
+ホストを変えることもできない。LB + ingress 制限や、Worker とアプリの間の
+共有シークレットヘッダは要らない。
 
-`X-Forwarded-Host` を信頼する構成なので、直アクセスでは `Location` のホストを
-任意の値にできる。Cloudflare のキャッシュには入らない経路なのでキャッシュ汚染には
-繋がらず、攻撃者が自分自身をリダイレクトさせられるだけ。塞ぐなら Worker が共有
-シークレットのヘッダを付け、アプリ側でそれを条件にする。ヘッダの無いリクエストで
-`ReverseProxy` を無効にするだけなら `enable_if` で足り (「構成の概要」)、一致しない
-リクエストを 403 にすれば、直アクセスで diff などのアプリ処理を走らせることも
-できなくなる (リクエストが Cloud Run に届くこと自体は変わらない)。いずれも下記の
-LB + ingress 制限より安い。
+残る前提は次のとおり。
 
-この直アクセス経路は、構成の単純さとコストを優先して受容している残存リスクである
-(完全に塞ぐには LB + ingress 制限が必要)。補助として、Cloud Run の URL と
-その構成要素 (project number / ID) は §7 の分類で secret に置き、偶発的な
-発見と無差別探索の可能性を下げる。これは認証ではないため、URL が第三者に
-知られた時点で効果を失う。知られた後に取れる手は、サービス名や project を
-変えて URL を変えるか、Worker とオリジンの間に実際の認証 (共有シークレット
-ヘッダ) を足すこと。
+- この保護は Cloud Run の IAM ポリシーだけに依っている。`allUsers` /
+  `allAuthenticatedUsers` に `run.invoker` が付くと、公開の状態に戻る。デプロイは
+  IAM に触れず (§4)、崩れても自己修復されないので、§8 の `get-iam-policy` で
+  確認する
+- 呼び出し用 SA を名乗れるのは、`roles/iam.workloadIdentityUser` を付けた
+  WORKER_ID の Worker だけである。その Worker をデプロイできる者
+  (§7 の `CLOUDFLARE_API_TOKEN` の持ち主) は、コードを書き換えて、Worker 経由で
+  任意のリクエストをオリジンへ送れる。ここまでは IAM 認証の前から変わらない
+- IAM 認証で加わったのは、binding の宣言もデプロイする者が決められる点である。
+  `target_url` を外した binding に書き換えてデプロイすれば、宛先を Cloud Run に
+  限る制約が無くなり、呼び出し用 SA の権限で `*.googleapis.com` の API を呼べる
+  (binding が断るのは、トークンを発行する sts / iamcredentials / oauth2 だけ)。
+  同じ WORKER_ID の Worker なので、GCP 側からは正規のデプロイと区別できない。
+  いまこの経路で使える権限が無いのは、呼び出し用 SA がこのサービスの
+  `run.invoker` しか持たないからである。呼び出し用 SA や pool の主体
+  (`principal://.../subject/worker:<WORKER_ID>`) にほかのロールを足すと、その権限は
+  `CLOUDFLARE_API_TOKEN` の持ち主にも渡る。ほかの用途の SA を使い回さない
+  (「GCP 側の設定」) のはこのためでもある
+- Cloud Run の URL とその構成要素 (project number / ID) は、引き続き §7 の分類で
+  secret に置く。認証ではなく、IAM の設定が誤って外れたときに見つかりにくくする
+  ための補助である
 
 #### workers.dev と Preview URLs
 
@@ -1582,7 +1910,60 @@ docs.json を毎回 `?time=<ミリ秒>` 付きで取る。この URL は毎回�
   ```
   ロールバックは deploy.yml を通らないので、purge が走らない。内側のキャッシュには
   戻す前のリビジョンの応答が最大 24 時間残るため、トラフィックを戻した後に
-  手で purge する (次の項)。
+  手で purge する (「エッジキャッシュを手で purge する」)。
+- **Worker のロールバック**: Worker は Cloud Run のリビジョンとは別にデプロイ
+  されるので、上の `update-traffic` では戻らない。戻し方は 3 つあり、下のものほど
+  時間がかかる。どれも、戻した後の Worker が Cloud Run を呼べる状態であることが
+  前提になる。
+  binding を持たない version へ戻すなら、Cloud Run が公開されている (`allUsers` に
+  `run.invoker` がある) 必要がある (§10 の「Cloud Run の IAM 認証」の「戻し方」)。
+  - **`wrangler rollback`**: Cloudflare 側の操作だけで、指定した version を 100% の
+    トラフィックで有効にし直す。version はコードと binding を含むので
+    (<https://developers.cloudflare.com/workers/configuration/versions-and-deployments/>)、
+    どちらもその version のものに戻る。戻し先の version の ID は必ず明示する。
+    省くと現在の 1 つ前のデプロイが選ばれるが、それが戻したい version とは限らない
+    (同じ変更を含む再デプロイが間に挟まっていると、1 つ前へ戻しても直らない)。
+    ID は、下のブロックの最後のコマンド (`VERSION_ID=...` から後) を
+    `npm exec --offline --no -- wrangler deployments list --config "$PWD/wrangler.jsonc" --name perldoc-jp`
+    に置き換えて調べる (直近 10 件のデプロイが、version の ID と一緒に表示される)。
+    rollback では確認の質問が出るので、表示された version を見てから進める。
+    戻し先のデプロイより後に secret が変わっていると、追加の確認を求められる。
+    このコマンドは、このリポジトリではまだ実行していない (引数と確認の挙動は
+    wrangler 4.175.0 の実装を読んで確かめた)。トークンの扱いは §10 のデプロイ手順と
+    同じ:
+    ```bash
+    (
+      set -euo pipefail
+      cd worker
+      npm ci   # トークンを読み込む前に入れる
+
+      export CLOUDFLARE_ACCOUNT_ID=...   # 非機密 (§7)
+
+      printf 'CLOUDFLARE_API_TOKEN: ' >&2
+      IFS= read -r -s CLOUDFLARE_API_TOKEN
+      printf '\n' >&2
+      export CLOUDFLARE_API_TOKEN
+
+      export WRANGLER_SEND_METRICS=false
+      VERSION_ID=...   # 戻し先の version
+      npm exec --offline --no -- wrangler rollback "$VERSION_ID" \
+        --config "$PWD/wrangler.jsonc" --name perldoc-jp \
+        --message '<戻す理由>'
+    )
+    ```
+  - **手元から前のコミットをデプロイする**: 戻したいコミットを checkout し、§10 の
+    「手元からデプロイする場合」のブロックを実行する。デプロイのスクリプトと設定も
+    そのコミットのものが使われる
+  - **master で revert する**: 原因のコミットを revert して push すると、
+    deploy-worker.yml がテストを通したうえで前のコードをデプロイし直す
+
+  `wrangler rollback` と手元からのデプロイは master を変えない。そのままにすると、
+  次に `worker/` を変える push で
+  deploy-worker.yml が master のコードをデプロイし直し、戻したはずの変更がまた
+  本番に入る。戻した後は、原因を直すか revert するまで `worker/` への merge を止める。
+  Worker の version が変わると外側の Workers Cache は空から始まる (§10)。内側の
+  キャッシュに入っているのは Cloud Run の応答で、Worker を戻しても古くならないので、
+  purge は要らない。
 - **エッジキャッシュを手で purge する**: deploy.yml の purge ジョブと同じ
   `worker/scripts/purge-cache.sh` を使う。ロールバックの後と、purge ジョブが
   失敗して再実行もできないときに要る。消えるのは内側 (fetch の cf 設定) だけで、

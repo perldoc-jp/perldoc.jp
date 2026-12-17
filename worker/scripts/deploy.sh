@@ -66,15 +66,35 @@ fi
 : "${ORIGIN:?ORIGIN is required}"
 node "$worker_dir/scripts/assert-origin.mjs" || die 'ORIGIN did not pass validation'
 
+# Cloud Run は IAM 認証付きで動かす (docs/cloud-run.md §10 の「Cloud Run の
+# IAM 認証」)。Worker が origin を呼ぶ federated_credentials binding の値で、
+# どちらも project number / ID を含むため §7 の分類で secret として受け取る
+: "${GCP_WORKLOAD_IDENTITY_PROVIDER:?GCP_WORKLOAD_IDENTITY_PROVIDER is required}"
+: "${GCP_INVOKER_SERVICE_ACCOUNT:?GCP_INVOKER_SERVICE_ACCOUNT is required}"
+
+# 値を含む一時ファイル (secrets file と、binding を足した設定) は 0700 の
+# 一時ディレクトリにまとめ、EXIT trap でディレクトリごと消す (SIGKILL など
+# trap が走らない終了では残り得るため、$TMPDIR 直下の一時名にとどめる)。
+# wrangler は設定ファイルの隣に .wrangler/ を作るので、それも一緒に消える
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/perldoc-jp-worker-deploy.XXXXXX")
+chmod 700 "$work_dir"
+trap 'rm -rf "$work_dir"' EXIT
+
 # ORIGIN は平文の --var ではなく Worker の secret として渡す
 # (docs/cloud-run.md §7 の分類。dashboard の平文 Variable に値を出さない)。
-# --secrets-file は dry-run とも併用でき、offline で動く。
-# 一時ファイルは 0600 で作り、EXIT trap で消す (SIGKILL など trap が走らない
-# 終了では残り得るため、$TMPDIR 直下の一時名にとどめる)
-secrets_file=$(mktemp "${TMPDIR:-/tmp}/perldoc-jp-worker-secrets.XXXXXX")
-chmod 600 "$secrets_file"
-trap 'rm -f "$secrets_file"' EXIT
-printf 'ORIGIN=%s\n' "$ORIGIN" > "$secrets_file"
+# ただし同じ URL は、下で足す binding の target_url にも入る。そちらは secret に
+# ならない設定値で、wrangler が deploy のログにも出す (CI では GitHub のマスクが
+# 隠す)。Cloudflare 側での秘匿は ORIGIN という変数にしか及ばない。
+# --secrets-file は dry-run とも併用でき、offline で動く
+secrets_file=$work_dir/secrets
+(umask 077 && printf 'ORIGIN=%s\n' "$ORIGIN" > "$secrets_file")
+
+# wrangler の設定ファイルは環境変数を展開しないので、binding はリポジトリの
+# wrangler.jsonc には書かず、デプロイのたびに足した設定を書き出して使う。
+# 値の形式の検証もこの生成器が行い、失敗したら wrangler を呼ばない
+config_file=$work_dir/wrangler.json
+node "$worker_dir/scripts/render-config.mjs" "$config_file" \
+    || die 'the deploy config could not be rendered'
 
 # 使用状況の送信を止める。子プロセスへ渡すので export する
 export WRANGLER_SEND_METRICS=false
@@ -88,13 +108,13 @@ export WRANGLER_SEND_METRICS=false
 #
 # npm exec 経由で呼ぶのは、直叩きでは node_modules/.bin が PATH に入らないため。
 # --offline はこの step がレジストリに触れない (= 追加のインストールが
-# 走らない) ことを保証する。exec しないのは EXIT trap で secrets file を
+# 走らない) ことを保証する。exec しないのは EXIT trap で一時ディレクトリを
 # 消すため (exec するとこのシェルが消えて trap が走らない)
 # dry_run_args の展開は ${arr[@]+...} の形にする。macOS の /bin/bash (3.2) は
 # set -u で空配列の "${arr[@]}" を unbound variable と誤検知し、非 dry-run の
 # デプロイがここで止まる (bash 4.4 で修正された挙動)
 npm exec --offline --no -- wrangler deploy \
-    --config "$worker_dir/wrangler.jsonc" \
+    --config "$config_file" \
     "$env_selector" \
     --secrets-file "$secrets_file" \
     ${dry_run_args[@]+"${dry_run_args[@]}"}

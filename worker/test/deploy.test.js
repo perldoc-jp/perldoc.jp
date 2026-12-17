@@ -2,22 +2,26 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
+
+import { parseJsonc } from '../scripts/render-config.mjs';
 
 // scripts/deploy.sh が wrangler へ渡す argv を検査する。
 //
 // PATH の先頭に偽の npm を置き、$PWD・最終 argv・WRANGLER_SEND_METRICS を
 // 記録させる。wrapper が足す安全条件 (worker root への cd、絶対 --config、
-// --offline --no、ORIGIN の注入、environment selector の正規化) は
-// すべてここで固定する。
+// --offline --no、ORIGIN の注入、Cloud Run 呼び出し用 binding の注入、
+// environment selector の正規化) はすべてここで固定する。
 //
 // binding の merge (staging の NOINDEX と CLI の ORIGIN の共存) はこの層では
-// 証明できない — 偽 npm は wrangler を起動せず wrangler.jsonc を読まない。
-// そちらは実 wrangler の --dry-run で確かめる (docs/cloud-run.md の受け入れ検査)。
+// 証明できない — 偽 npm は wrangler を起動しない。生成した設定を実 wrangler と
+// 実 workerd が受け付けることは integration.test.js が同じ生成器
+// (scripts/render-config.mjs) を通して確かめる。
 const workerDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(workerDir, 'scripts', 'deploy.sh');
+const source = parseJsonc(readFileSync(join(workerDir, 'wrangler.jsonc'), 'utf8'));
 const tmpRoots = [];
 
 after(() => {
@@ -37,18 +41,25 @@ function fakeNpmDir(recordPath) {
   const recorder = join(dir, 'record.mjs');
   writeFileSync(recorder, [
     "import { appendFileSync, readFileSync, statSync } from 'node:fs';",
+    "import { dirname } from 'node:path';",
     'const argv = process.argv.slice(2);',
-    "const i = argv.indexOf('--secrets-file');",
-    '// secrets file は wrangler 呼び出し中しか存在しないので、この場で読む',
-    'const secretsFile = i === -1 ? null : {',
-    "  content: readFileSync(argv[i + 1], 'utf8'),",
-    '  mode: statSync(argv[i + 1]).mode,',
+    '// secrets file と生成した設定は wrangler 呼び出し中しか存在しないので、',
+    '// この場で読む',
+    'const read = (flag) => {',
+    '  const i = argv.indexOf(flag);',
+    '  if (i === -1) return null;',
+    '  return {',
+    "    content: readFileSync(argv[i + 1], 'utf8'),",
+    '    mode: statSync(argv[i + 1]).mode,',
+    '    dirMode: statSync(dirname(argv[i + 1])).mode,',
+    '  };',
     '};',
     `appendFileSync(${JSON.stringify(recordPath)}, JSON.stringify({`,
     '  cwd: process.cwd(),',
     '  argv,',
     '  metrics: process.env.WRANGLER_SEND_METRICS ?? null,',
-    '  secretsFile,',
+    "  secretsFile: read('--secrets-file'),",
+    "  configFile: read('--config'),",
     "}) + '\\n');",
   ].join('\n'));
   writeFileSync(npm, [
@@ -57,6 +68,10 @@ function fakeNpmDir(recordPath) {
   ].join('\n'), { mode: 0o755 });
   return dir;
 }
+
+const WIF_PROVIDER =
+  'projects/123456789012/locations/global/workloadIdentityPools/workers/providers/cloudflare';
+const INVOKER_SA = 'perldoc-jp-invoker@stub-project.iam.gserviceaccount.com';
 
 function run(args, { origin = 'https://example.run.app', env = {}, cwd = tmpdir() } = {}) {
   const record = join(makeTmp(), 'calls.jsonl');
@@ -74,6 +89,8 @@ function run(args, { origin = 'https://example.run.app', env = {}, cwd = tmpdir(
         ...process.env,
         PATH: `${fake}:${process.env.PATH}`,
         ORIGIN: origin,
+        GCP_WORKLOAD_IDENTITY_PROVIDER: WIF_PROVIDER,
+        GCP_INVOKER_SERVICE_ACCOUNT: INVOKER_SA,
         ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -106,9 +123,42 @@ describe('deploy.sh の argv', () => {
       assert.deepEqual(argv.slice(0, 6),
         ['exec', '--offline', '--no', '--', 'wrangler', 'deploy']);
 
-      // --config はちょうど 1 つで、値は絶対 path の wrangler.jsonc
+      // --config はちょうど 1 つで、値は絶対 path。リポジトリの wrangler.jsonc
+      // ではなく、binding を足して一時ディレクトリへ書き出した設定を渡す
       assert.equal(count(argv, '--config'), 1);
-      assert.equal(argv[argv.indexOf('--config') + 1], join(workerDir, 'wrangler.jsonc'));
+      const configPath = argv[argv.indexOf('--config') + 1];
+      assert.ok(isAbsolute(configPath));
+      assert.ok(relative(workerDir, configPath).startsWith('..'), 'worker root の外に書く');
+      const config = JSON.parse(calls[0].configFile.content);
+
+      // wrangler.jsonc の内容は、足した binding と main 以外そのまま引き継ぐ
+      const strip = ({ main: _main, federated_credentials: _binding, ...rest }) => rest;
+      assert.deepEqual(
+        { ...strip(config), env: { staging: strip(config.env.staging) } },
+        { ...strip(source), env: { staging: strip(source.env.staging) } },
+      );
+      assert.deepEqual(Object.keys(config.env), ['staging']);
+      // 設定ファイルの場所が変わるので main は絶対 path にする
+      assert.equal(config.main, join(workerDir, 'src', 'index.js'));
+
+      // Cloud Run 呼び出し用の binding。federated_credentials は環境間で
+      // 継承されないので、top-level と staging の両方に同じものが要る。
+      // target_url は Worker が fetch する ORIGIN と同じ値
+      const binding = [{
+        binding: 'CLOUD_RUN',
+        provider: 'gcp',
+        workload_identity_provider: WIF_PROVIDER,
+        service_account: INVOKER_SA,
+        target_url: 'https://example.run.app',
+      }];
+      assert.deepEqual(config.federated_credentials, binding);
+      assert.deepEqual(config.env.staging.federated_credentials, binding);
+
+      // 値 (project number / ID) を含むので、ファイルもディレクトリも
+      // 他ユーザーから読めない。wrangler 終了後は残さない (EXIT trap)
+      assert.equal(calls[0].configFile.mode & 0o777, 0o600);
+      assert.equal(calls[0].configFile.dirMode & 0o777, 0o700);
+      assert.ok(!existsSync(dirname(configPath)), '一時ディレクトリが残っている');
 
       // environment selector はちょうど 1 つ
       assert.equal(argv.filter((a) => a.startsWith('--env')).length, 1);
@@ -172,6 +222,37 @@ describe('deploy.sh が拒否する入力', () => {
     assert.notEqual(status, 0);
     assert.equal(calls.length, 0);
   });
+
+  // wrangler は deploy のログに target_url を出す。CI のマスクは secret の
+  // 完全一致にしか働かないので、ORIGIN と 1 文字でも違う値を設定へ書かない
+  it('末尾スラッシュ付きの ORIGIN では npm を呼ばない', () => {
+    const { status, calls, stderr } = run(['production'], { origin: 'https://example.run.app/' });
+    assert.notEqual(status, 0);
+    assert.match(stderr, /bare origin/);
+    assert.equal(calls.length, 0);
+  });
+
+  // binding の値が欠けたまま wrangler を呼ぶと、binding の無い (= 全リクエストが
+  // 502 になる) Worker や、交換に必ず失敗する Worker がデプロイされる
+  const badBindingEnv = {
+    'GCP_WORKLOAD_IDENTITY_PROVIDER が無い': { GCP_WORKLOAD_IDENTITY_PROVIDER: '' },
+    'GCP_WORKLOAD_IDENTITY_PROVIDER が project ID 形式': {
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        'projects/stub-project/locations/global/workloadIdentityPools/workers/providers/cloudflare',
+    },
+    'GCP_INVOKER_SERVICE_ACCOUNT が無い': { GCP_INVOKER_SERVICE_ACCOUNT: '' },
+    'GCP_INVOKER_SERVICE_ACCOUNT が email でない': { GCP_INVOKER_SERVICE_ACCOUNT: 'perldoc-jp-invoker' },
+  };
+  for (const [label, env] of Object.entries(badBindingEnv)) {
+    it(`${label} なら npm を呼ばず、値をエラーに出さない`, () => {
+      const { status, calls, stderr } = run(['production'], { env });
+      assert.notEqual(status, 0);
+      assert.equal(calls.length, 0);
+      for (const value of Object.values(env)) {
+        if (value !== '') assert.ok(!stderr.includes(value));
+      }
+    });
+  }
 
   describe('<outdir> の安全条件', () => {
     it('相対 path は拒否する (worker root へ書き込ませない)', () => {
