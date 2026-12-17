@@ -424,10 +424,11 @@ jobs:
       # ${STARLET_MAX_WORKERS:-4} と --concurrency の一致を、同じ 1 つの値から
       # 導くため
       #
-      # --allow-unauthenticated は付けない。公開 IAM (allUsers の run.invoker) は
-      # §4 の初回作成時に一度だけ設定し、デプロイ用 SA には IAM を書き換えられる
+      # --allow-unauthenticated も --no-allow-unauthenticated も付けない。誰が
+      # サービスを呼べるか (呼び出し用 SA の run.invoker。allUsers には与えない) は
+      # §4 と §10 で一度だけ設定し、デプロイ用 SA には IAM を書き換えられる
       # run.admin ではなく run.developer だけを与えている (§5)。
-      # 公開設定はデプロイでは自己修復されないため、消えていれば §8 の
+      # IAM はデプロイでは自己修復されないため、崩れていれば §8 の
       # get-iam-policy 確認で気づく
       - name: Deploy to Cloud Run
         if: steps.current.outputs.same-digest != 'true'
