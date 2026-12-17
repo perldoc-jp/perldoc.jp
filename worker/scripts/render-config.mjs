@@ -10,7 +10,7 @@
 // 使い方 (値は環境変数で渡す。argv に載せると ps から見える):
 //   ORIGIN=... GCP_WORKLOAD_IDENTITY_PROVIDER=... GCP_INVOKER_SERVICE_ACCOUNT=... \
 //     node scripts/render-config.mjs <出力先の絶対 path>
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -145,7 +145,18 @@ function main() {
   writeFileSync(outPath, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// 直接実行されたときだけ書き出す (テストは関数を import する)。import.meta.url は
+// symlink を解決した path になるので、argv 側も解決してから比べる。そのまま
+// 比べると、symlink 越しの path で起動されたときに何も書かず 0 で終わる
+function isMain() {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   try {
     main();
   } catch (error) {

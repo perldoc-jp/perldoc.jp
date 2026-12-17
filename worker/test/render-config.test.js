@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -190,6 +190,20 @@ describe('render-config.mjs の CLI', () => {
     assert.equal(config.name, 'perldoc-jp');
     assert.equal(config.federated_credentials[0].target_url, ORIGIN);
     assert.equal(config.env.staging.federated_credentials[0].target_url, ORIGIN);
+  });
+
+  // import.meta.url は symlink を解決した path になる。argv の path をそのまま
+  // 比べて「直接実行されたか」を判定すると、symlink 越しの起動では何も書かずに
+  // 0 で終わる
+  it('symlink 越しの path で起動しても書き出す', () => {
+    const dir = makeTmp();
+    symlinkSync(workerDir, join(dir, 'worker'));
+    const out = join(dir, 'wrangler.json');
+    execFileSync(process.execPath, [join(dir, 'worker', 'scripts', 'render-config.mjs'), out], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.equal(JSON.parse(readFileSync(out, 'utf8')).name, 'perldoc-jp');
   });
 
   it('既存ファイルへは書かない', () => {

@@ -168,7 +168,9 @@ async function proxy(request, env, url) {
   // redirect: 'manual' を強制する。コードが X-Serverless-Authorization を
   // 付けていても binding が落として自分の ID トークンに置き換えるので、
   // クライアント由来の同名ヘッダーは Cloud Run の認証に届かない
-  const response = await cloudRun.fetch(target, init);
+  // 宛先は文字列で渡す。Cloudflare のドキュメントが示す呼び方は文字列の URL だけで、
+  // URL オブジェクトを binding が受け付けるかは書かれていない
+  const response = await cloudRun.fetch(target.href, init);
 
   // Cloud Run の IAM が断った応答 (呼び出し用 SA に run.invoker が無い 403、
   // ID トークンが受け付けられない 401) は例外にならず、Google のエラーページとして

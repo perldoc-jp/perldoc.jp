@@ -98,21 +98,26 @@ perldoc.jp を Google Cloud Run で動かすための構成と、初期セット
   ルートに当たって DB を引いた結果の 404 (`/pod/WWW::SourceForge` など) は
   この対象ではなく、従来どおり origin まで届く (issue #89)。
 - **Cloud Run は IAM 認証付きで動かす** (`allUsers` に `run.invoker` を与えない)。
-  `<service>.run.app` を呼べるのは呼び出し用のサービスアカウントだけで、Worker は
-  federated_credentials binding を通して、鍵を持たずにその SA の ID トークンを
-  付ける (§10 の「Cloud Run の IAM 認証」)。Cloudflare を経由しない直アクセスは
-  Cloud Run のフロントエンドが 403 で断り、コンテナには届かない。エッジキャッシュと
-  レートリミットを迂回して diff などをオリジンに計算させる経路は無い。
+  認証の無いリクエストは Cloud Run のフロントエンドが 403 で断り、コンテナには
+  届かない。Worker は federated_credentials binding を通して、鍵を持たずに呼び出し用
+  サービスアカウントの ID トークンを付ける (§10 の「Cloud Run の IAM 認証」)。
+  匿名の第三者が、エッジキャッシュとレートリミットを迂回して diff などをオリジンに
+  計算させる経路は無い。ただし `<service>.run.app` を呼べる主体は呼び出し用 SA
+  だけではない。デプロイ用 SA (§5) など、`run.routes.invoke` を含むロールを持つ
+  主体は Worker を経由せずに呼べる (§10 の「run.app への直アクセス」に一覧)。
   max-instances (=3) は Worker 経由の負荷に対する上限装置として残る。Cloud Run は
   トラフィックスパイクやリビジョン切替中の新旧重複などで設定値を一時的に超える
   ことがあるため、絶対的なコスト上限ではなく主要な緩和策として扱う。
 - **アプリは `X-Forwarded-*` を無条件に信用する**。app.psgi は
-  `Plack::Middleware::ReverseProxy` を無条件で有効にしている。これが成り立つのは、
-  アプリへ届くリクエストが Worker 経由のものだけで (上の IAM 認証)、Worker が
-  クライアント由来の `X-Forwarded-*` を一掃してから確定値を付けるためである。
-  IAM 認証を外す (`allUsers` に `run.invoker` を戻す) と、run.app へ直接
-  `X-Forwarded-Host: evil.example` を送って Location をそのホストへ向けられる
-  状態に戻る。
+  `Plack::Middleware::ReverseProxy` を無条件で有効にしている。Worker 経由の
+  リクエストでは、Worker がクライアント由来の `X-Forwarded-*` を一掃してから
+  確定値を付ける。Worker を経由せずにアプリへ届くのは、上の「呼べる主体」からの
+  認証済みのリクエストだけで、その主体は `X-Forwarded-Host` などを自由に送れる。
+  これを許容しているのは、該当する主体がもともとイメージやサービスの設定を
+  書き換えられる側 (デプロイ用 SA、プロジェクトの管理者) で、ヘッダーの詐称で
+  得るものが無いからである。IAM 認証を外す (`allUsers` に `run.invoker` を戻す) と、
+  誰でも run.app へ直接 `X-Forwarded-Host: evil.example` を送って Location を
+  そのホストへ向けられる状態に戻る。
 
 ## 初期セットアップ (一度だけ)
 
@@ -266,7 +271,9 @@ SA=perldoc-jp-deployer@${PROJECT_ID}.iam.gserviceaccount.com
 
 # リビジョンの作成・トラフィック切替。IAM ポリシーの変更 (setIamPolicy) は
 # 含まない。誰がサービスを呼べるか (run.invoker) は §4 と §10 で一度だけ
-# 設定し、デプロイはそれに触れない
+# 設定し、デプロイはそれに触れない。
+# run.developer は run.routes.invoke も含むので、この SA 自身は Worker を
+# 経由せずにサービスを呼べる (§10 の「run.app への直アクセス」)
 gcloud run services add-iam-policy-binding perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" \
   --member="serviceAccount:$SA" --role=roles/run.developer
@@ -643,16 +650,23 @@ gcloud run services remove-iam-policy-binding perldoc-jp \
 ```sh
 URL=$(gcloud run services describe perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')
-AUTH="Authorization: Bearer $(gcloud auth print-identity-token)"
 
-curl -fsS -H "$AUTH" "$URL/" | grep 'perldoc.jp' > /dev/null
-curl -fsS -H "$AUTH" -o /dev/null "$URL/docs/perl/perl.pod"
-curl -fsS -H "$AUTH" "$URL/translators" | grep '年</h2>' > /dev/null
-curl -fsS -H "$AUTH" "$URL/static/docs.json" | grep 'Acme::Bleach' > /dev/null
-curl -fsS -H "$AUTH" -o /dev/null "$URL/favicon.ico"
+# ID トークンは curl の argv に載せない (同じホストの他プロセスから ps で読める)。
+# Authorization ヘッダーは stdin の設定として渡す (worker/scripts/purge-cache.sh と
+# 同じ形。printf は shell の組み込みなので、こちらも argv に残らない)
+ID_TOKEN=$(gcloud auth print-identity-token)
+authed() {
+  printf 'header = "Authorization: Bearer %s"\n' "$ID_TOKEN" | curl --config - "$@"
+}
+
+authed -fsS "$URL/" | grep 'perldoc.jp' > /dev/null
+authed -fsS -o /dev/null "$URL/docs/perl/perl.pod"
+authed -fsS "$URL/translators" | grep '年</h2>' > /dev/null
+authed -fsS "$URL/static/docs.json" | grep 'Acme::Bleach' > /dev/null
+authed -fsS -o /dev/null "$URL/favicon.ico"
 # runtime の allowlist COPY の列挙漏れ検出 (toc.txt / toc-var.txt)
-curl -fsS -H "$AUTH" -o /dev/null "$URL/index/core"
-curl -fsS -H "$AUTH" -o /dev/null "$URL/index/variable"
+authed -fsS -o /dev/null "$URL/index/core"
+authed -fsS -o /dev/null "$URL/index/variable"
 
 # 認証なしの直アクセスが断られること (403)
 curl -sS -o /dev/null -w '%{http_code}\n' "$URL/"
@@ -925,7 +939,12 @@ wrangler は `federated_credentials` を扱える版が要る。必要な最小�
 ドキュメントに書かれていない。配布物を読んだ限りでは、4.172.1 はこの設定を知らず、
 4.173.1 は設定を受け付けるが、この binding だけの Worker では deploy のログに
 `Subject` (下の「WORKER_ID の調べ方」) を出さず、4.175.0 は両方に対応している。
-このリポジトリは 4.175.0 に固定している。
+このリポジトリは 4.175.0 に固定している。古い版は、知らない `federated_credentials`
+を警告 (`Unexpected fields found`) だけで読み飛ばし、binding の無い Worker を exit 0
+でデプロイする (4.157.0 の dry-run で確認)。`scripts/deploy.sh` は、`node_modules` の
+wrangler が `package.json` の版と一致しないときは、何もデプロイせずに止まる
+(`npm ci` をやり直す)。wrangler 4.175.0 は Node.js 22.19 以上を要求するので、
+`package.json` の `engines` もそれに合わせている。
 
 **GCP 側の設定 (一度だけ)**。必要な API (iam / iamcredentials / sts) は §1 で
 有効化済み。
@@ -1001,7 +1020,8 @@ ID で、名前を変えても変わらないが、Worker を削除して作り�
   `Subject: worker:<WORKER_ID>` と出る
 - デプロイの前に知るには API を引く。binding 無しで稼働中の本番の Worker は、
   この方法でしか調べられない (トークンは §7 の `CLOUDFLARE_API_TOKEN` と
-  同じ権限のもの。実値をコマンドラインに書かない理由は「Worker」の節と同じ):
+  同じ権限のもの。実値をコマンドラインに書かない理由は「Worker」の節と同じ。
+  curl の argv にも載せず、Authorization ヘッダーは stdin の設定として渡す):
   ```bash
   (
     set -euo pipefail
@@ -1010,8 +1030,9 @@ ID で、名前を変えても変わらないが、Worker を削除して作り�
     IFS= read -r -s CLOUDFLARE_API_TOKEN
     printf '\n' >&2
     # 本番は perldoc-jp、staging は perldoc-jp-staging
-    curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-      "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/services/perldoc-jp" \
+    printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" \
+      | curl -fsS --config - \
+          "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/services/perldoc-jp" \
       | jq -r '.result.default_environment.script.tag'
   )
   ```
@@ -1118,7 +1139,7 @@ Cloud Run の IAM である。
 
 | 症状 | 原因 |
 |---|---|
-| 502、`CLOUD_RUN binding is not configured` | binding の無い Worker がデプロイされている (`wrangler.jsonc` を直接 deploy した) |
+| 502、`CLOUD_RUN binding is not configured` | binding の無い Worker がデプロイされている。`scripts/deploy.sh` を通さずに deploy した (`wrangler.jsonc` を直接、または `federated_credentials` を知らない版の wrangler で) |
 | 502、`gcp_identity_provider_invalid` | `CLOUD_RUN_WIF_PROVIDER` の指す provider が存在しないか、無効になっている |
 | 502、`gcp_exchange_denied` | STS がトークンの交換を断った。provider の issuer (`/federated` 付きか)、audience、attribute-condition (Preview から呼んでいないか) のどれかが合っていない。メッセージに照合された `iss` / `aud` / `sub` が出る |
 | 502、`gcp_impersonation_denied` | その WORKER_ID に呼び出し用 SA の `roles/iam.workloadIdentityUser` が無い (Worker を作り直した、付与の反映待ちの数分) |
@@ -1132,20 +1153,49 @@ Cloud Run が 401 を返した場合、binding は次のリクエストで ID �
 (1 分に 1 回まで)。
 
 トークンの交換 (STS の `ExchangeToken` と IAM Credentials の `GenerateIdToken`) は、
-§6 で有効にした Data Access 監査ログに残る想定でいる。ただし `GenerateIdToken` が
-`ADMIN_READ` の区分で記録されることは、Google のドキュメントでは確かめられて
-いない。切り替えの後に、実際に記録されていることとログ量を確認する。Cloudflare 側の
-キャッシュの単位が公開されておらず、交換の頻度を事前に見積もれないためでもある:
+§6 で有効にした Data Access 監査ログに残る。Google のドキュメントは、
+`ExchangeToken` の権限を `sts.identityProviders.checkLogging - ADMIN_READ`
+(<https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-sts>)、
+`GenerateIdToken` の権限を `iam.serviceAccounts.getOpenIdToken - ADMIN_READ`
+(<https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds>) と
+している。切り替えの後に、実際に記録されていることとログ量を確認する。Cloudflare
+側のキャッシュの単位が公開されておらず、交換の頻度を事前に見積もれないためである。
+
+確認はメソッドごとに絞って行う。2 つのサービスの全メソッドをまとめて新しい順に
+数件だけ引くと、GitHub Actions のデプロイ (§5) の記録に埋もれて、あっても見えない
+ことがある:
 
 ```sh
+# 呼び出し用 SA の ID トークンの発行
 gcloud logging read \
-  'logName:"cloudaudit.googleapis.com%2Fdata_access" AND protoPayload.serviceName=("sts.googleapis.com" OR "iamcredentials.googleapis.com")' \
-  --project="$PROJECT_ID" --freshness=1h --limit=20 \
-  --format='value(timestamp, protoPayload.serviceName, protoPayload.methodName)'
+  'logName:"cloudaudit.googleapis.com%2Fdata_access" AND protoPayload.serviceName="iamcredentials.googleapis.com" AND protoPayload.methodName="GenerateIdToken"' \
+  --project="$PROJECT_ID" --freshness=1d --limit=20 \
+  --format='value(timestamp, protoPayload.methodName, protoPayload.authenticationInfo.principalSubject)'
+
+# その前段の、Worker の OIDC トークンの交換
+gcloud logging read \
+  'logName:"cloudaudit.googleapis.com%2Fdata_access" AND protoPayload.serviceName="sts.googleapis.com" AND protoPayload.methodName:"ExchangeToken"' \
+  --project="$PROJECT_ID" --freshness=1d --limit=20 \
+  --format='value(timestamp, protoPayload.methodName)'
 ```
 
-`GenerateIdToken` が出ていなければ、§6 の設定 (`ADMIN_READ` だけ) では記録されない
-区分だということになる。
+`GenerateIdToken` が 1 件も出ないときは、記録されない区分だと決める前に、次の順で
+切り分ける。
+
+1. その期間に交換が起きているか。ID トークンは 55 分キャッシュされるので、
+   交換は Worker がオリジンへ届くリクエストを処理したときにしか起きない。
+   `--freshness` を切り替えの時刻より前まで広げ、キャッシュに無い URL
+   (切り替え手順の 4 の curl) を 1 回通してから引き直す
+2. 同じ期間に `ExchangeToken` が出ているか。出ていれば交換は起きていて、
+   Data Access ログも届いている
+3. §6 の設定が残っているか
+   (`gcloud projects get-iam-policy "$PROJECT_ID" --format='json(auditConfigs)'` に
+   `iam.googleapis.com` の `ADMIN_READ` があること。`iamcredentials.googleapis.com`
+   は単独では有効にできない)
+4. ここまで揃っていて出ないなら、Google のドキュメントが同じメソッドに併記している
+   `iam.serviceAccounts.getAccessToken - DATA_READ` の側で記録されている可能性が
+   残る。`iam.googleapis.com` の `DATA_READ` を足すかどうかは、ログ量 (課金) と
+   合わせて判断する
 
 **手元の開発**。binding は Cloudflare 上でしか資格情報を得られず、ローカルの
 workerd では `fetch()` が失敗する。`wrangler dev` はオリジンに届かない。Worker の
@@ -1563,11 +1613,33 @@ www/new の Redirect Rule は本番のホスト名にしか書けないため、
 #### run.app への直アクセス
 
 Cloud Run は IAM 認証付きなので (「Cloud Run の IAM 認証」)、`<service>.run.app` へ
-Worker を経由せずに届いたリクエストは、Cloud Run のフロントエンドが 403 で断る。
-コンテナには届かないため、エッジキャッシュとレートリミットを迂回して diff などを
-毎回オリジンに計算させることも、`X-Forwarded-Host` を自由に送って `Location` の
-ホストを変えることもできない。LB + ingress 制限や、Worker とアプリの間の
-共有シークレットヘッダは要らない。
+届いた認証の無いリクエストは、Cloud Run のフロントエンドが 403 で断る。
+コンテナには届かないため、匿名の第三者は、エッジキャッシュとレートリミットを
+迂回して diff などを毎回オリジンに計算させることも、`X-Forwarded-Host` を自由に
+送って `Location` のホストを変えることもできない。LB + ingress 制限や、Worker と
+アプリの間の共有シークレットヘッダは要らない。
+
+閉じているのは認証の無い経路で、Worker を経由しない経路のすべてではない。
+このサービスに対する `run.routes.invoke` を持つ主体は、自分の ID トークンを付けて
+run.app を直接呼べる。この手順どおりに作った状態では次のとおり。
+
+- 呼び出し用 SA (`roles/run.invoker`)。名乗れるのは WORKER_ID を登録した Worker
+  だけで、これが正規の経路である
+- デプロイ用 SA (§5 の `roles/run.developer`。このロールは `run.routes.invoke` を
+  含む)。名乗れるのは、§5 の attribute-condition を通る master の `deploy.yml` の
+  実行である。そこで動くコードを書き換えられる者 (master へ merge できる者) は、
+  リビジョンそのものを差し替えられる側なので、直接呼べることで増える権限は無い
+- プロジェクトやサービスに、`run.routes.invoke` を含むロール (`roles/run.admin` /
+  `roles/run.developer` / `roles/run.invoker` など) を持つほかの主体。プロジェクトの
+  管理者のアカウントと、§8 の確認のために一時的に `run.invoker` を付けた操作者が
+  これに当たる。基本ロール (owner / editor) がこの権限を含むかは確認していないので、
+  含むものとして扱う
+
+これらの主体からのリクエストは、エッジキャッシュもレートリミットも通らず、
+`X-Forwarded-*` も Worker に上書きされない。上の一覧を、イメージやサービスの
+設定を変えられる主体の範囲に収めておくことが前提になる。実際に付いている主体は
+`gcloud run services get-iam-policy` (§8) と、プロジェクトの
+`gcloud projects get-iam-policy` で確認する。
 
 残る前提は次のとおり。
 

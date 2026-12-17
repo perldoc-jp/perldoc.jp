@@ -60,6 +60,12 @@ if [ "$#" -gt 0 ]; then
     dry_run_args=(--dry-run --outdir "$outdir")
 fi
 
+# node_modules の wrangler が package.json で固定した版であることを確かめる。
+# 下の npm exec は入っている版をそのまま使う。古い版が残っていると、
+# federated_credentials を警告だけで設定から落とし、binding の無い (= 全
+# リクエストが 502 になる) Worker を終了コード 0 でデプロイする
+node "$worker_dir/scripts/assert-wrangler.mjs" || die 'wrangler did not match package.json'
+
 # 設定ミスの ORIGIN でデプロイすると、その後の全リクエストが 502 になるまで
 # 気づけない。Worker 本体と同じ検証をここでも通し、失敗したら wrangler を
 # 絶対に呼ばない
