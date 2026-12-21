@@ -5,29 +5,43 @@ import worker from '../src/index.js';
 
 const ORIGIN = 'https://perldoc-jp-xxxxxxxxxx.asia-northeast1.run.app';
 
-// fetch を差し替えて、Worker が実際に叩こうとした URL とヘッダを捕まえる。
-// グローバルを触るので、テストごとに必ず元へ戻す。
-// オリジンの応答は originResponse で差し替えられる (レスポンス側の挙動を
-// 固定するテストが使う)
+// Worker は origin を federated_credentials binding (env.CLOUD_RUN) 越しにしか
+// 呼ばない。binding を偽物に差し替えて、Worker が実際に叩こうとした URL と
+// ヘッダを捕まえる。オリジンの応答は originResponse で差し替えられる
+// (レスポンス側の挙動を固定するテストが使う)。障害を再現するテストは
+// cloudRun.fetch を差し替える。
+//
+// 素の fetch() は認証を付けずに Cloud Run を叩く経路なので、呼ばれたら
+// どのテストでも失敗にする。グローバルを触るので、テストごとに必ず元へ戻す
 let calls = [];
+let cloudRun;
+let directFetches;
 let realFetch;
 let originResponse;
 beforeEach(() => {
   calls = [];
+  directFetches = 0;
   originResponse = () => new Response('ok', { status: 200 });
+  cloudRun = {
+    fetch: (input, init) => {
+      const href = input instanceof Request ? input.url : String(input);
+      calls.push({ url: new URL(href), init });
+      return Promise.resolve(originResponse());
+    },
+  };
   realFetch = globalThis.fetch;
-  globalThis.fetch = (input, init) => {
-    const href = input instanceof Request ? input.url : String(input);
-    calls.push({ url: new URL(href), init });
-    return Promise.resolve(originResponse());
+  globalThis.fetch = () => {
+    directFetches += 1;
+    return Promise.reject(new TypeError('direct fetch is not allowed'));
   };
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  assert.equal(directFetches, 0, 'binding を通さない fetch() が呼ばれた');
 });
 
 const proxy = (rawUrl, opts = {}, env = {}) =>
-  worker.fetch(new Request(rawUrl, opts), { ORIGIN, ...env });
+  worker.fetch(new Request(rawUrl, opts), { ORIGIN, CLOUD_RUN: cloudRun, ...env });
 
 describe('転送先 origin の固定', () => {
   it('通常のパスとクエリを ORIGIN に転送する', async () => {
@@ -244,7 +258,7 @@ describe('NOINDEX の判定', () => {
 
 describe('origin 障害時の応答', () => {
   it('fetch が失敗したら 502 を返す', async () => {
-    globalThis.fetch = () => Promise.reject(new TypeError('network error'));
+    cloudRun.fetch = () => Promise.reject(new TypeError('network error'));
     const res = await proxy('https://perldoc.jp/');
     assert.equal(res.status, 502);
   });
@@ -259,7 +273,7 @@ describe('origin 障害時の応答', () => {
     ['prototype なしのオブジェクト', Object.create(null)],
   ]) {
     it(`Error でない値 (${name}) が投げられても 502 を返す`, async () => {
-      globalThis.fetch = () => Promise.reject(thrown);
+      cloudRun.fetch = () => Promise.reject(thrown);
       const res = await proxy('https://perldoc.jp/');
       assert.equal(res.status, 502);
     });
@@ -271,6 +285,61 @@ describe('origin 障害時の応答', () => {
     assert.equal(calls.length, 0);
   });
 
+  // binding の無いデプロイで素の fetch() へフォールバックすると、認証なしの
+  // リクエストを Cloud Run へ送り続ける (Cloud Run が 403 で断るだけだが、
+  // 利用者には Google の 403 ページが返る)。設定ミスとして 502 に倒す。
+  // fetch() が呼ばれていないことは afterEach が全テスト共通で見ている
+  for (const [name, value] of [
+    ['undefined', undefined],
+    ['fetch を持たない値', 'https://example.run.app'],
+  ]) {
+    it(`CLOUD_RUN binding が ${name} なら origin を叩かずに 502 を返す`, async () => {
+      const logged = [];
+      const realError = console.error;
+      console.error = (entry) => logged.push(entry);
+      let res;
+      try {
+        res = await proxy('https://perldoc.jp/', {}, { CLOUD_RUN: value });
+      } finally {
+        console.error = realError;
+      }
+      assert.equal(res.status, 502);
+      assert.equal(calls.length, 0);
+      assert.match(logged[0].error, /CLOUD_RUN binding is not configured/);
+    });
+  }
+
+  // binding のエラーは、照合に使われた aud (provider のリソース名 = project
+  // number 入り) や主体 (SA の email = project ID 入り) をメッセージに載せる。
+  // 切り分けに要る先頭のコードと Cloudflare 側の識別子は残し、GCP の識別子は削る
+  it('ログの error に project number と SA の email を残さない', async () => {
+    const provider =
+      'projects/123456789012/locations/global/workloadIdentityPools/workers/providers/cloudflare';
+    const account = 'perldoc-jp-invoker@stub-project.iam.gserviceaccount.com';
+    const logged = [];
+    const realError = console.error;
+    console.error = (entry) => logged.push(entry);
+    let res;
+    try {
+      cloudRun.fetch = () => Promise.reject(new Error(
+        `gcp_impersonation_denied: sub=worker:abc123 aud=https://iam.googleapis.com/${provider} `
+        + `principal://iam.googleapis.com/${provider.replace('/providers/cloudflare', '')}/subject/worker:abc123 `
+        + `cannot impersonate ${account}`,
+      ));
+      res = await proxy('https://perldoc.jp/');
+    } finally {
+      console.error = realError;
+    }
+    assert.equal(res.status, 502);
+    const error = logged[0].error;
+    assert.ok(!error.includes('123456789012'));
+    assert.ok(!error.includes('stub-project'));
+    assert.match(error, /gcp_impersonation_denied/);
+    assert.match(error, /worker:abc123/);
+    assert.match(error, /projects\/<project>\/locations\/global\/workloadIdentityPools\/workers/);
+    assert.match(error, /<service-account>/);
+  });
+
   it('ログの error に run.app のホスト名を残さない', async () => {
     // fetch の例外メッセージに接続先が含まれても、Workers Logs には
     // 実ホスト名 (= 機密 locator) を書かない
@@ -280,7 +349,7 @@ describe('origin 障害時の応答', () => {
     console.error = (entry) => logged.push(entry);
     let res;
     try {
-      globalThis.fetch = () => Promise.reject(new TypeError(`connect failed: ${hostname}`));
+      cloudRun.fetch = () => Promise.reject(new TypeError(`connect failed: ${hostname}`));
       res = await proxy('https://perldoc.jp/');
     } finally {
       console.error = realError;
@@ -290,6 +359,58 @@ describe('origin 障害時の応答', () => {
     assert.ok(!JSON.stringify(logged[0]).includes(hostname));
     assert.match(logged[0].error, /<origin>/);
   });
+});
+
+// Cloud Run の IAM が断った応答は例外にならず、応答としてそのまま返る
+// (docs/cloud-run.md §10 の「障害の見え方」)。403 はアプリの側も返すので
+// 502 には変えず、Workers Logs から気づけるようにログだけを残す
+describe('origin が 401 / 403 で断ったときのログ', () => {
+  const capture = async (run) => {
+    const warned = [];
+    const realWarn = console.warn;
+    console.warn = (entry) => warned.push(entry);
+    try {
+      return { res: await run(), warned };
+    } finally {
+      console.warn = realWarn;
+    }
+  };
+
+  for (const status of [401, 403]) {
+    it(`${status} は応答を変えずに返し、status と path をログに残す`, async () => {
+      originResponse = () => new Response('denied by origin', {
+        status,
+        headers: { 'Content-Type': 'text/html; charset=UTF-8' },
+      });
+      const { res, warned } = await capture(() => proxy(
+        'https://perldoc.jp/docs/perl/perl.pod?x=1',
+        { headers: { 'CF-Ray': 'ray-1' } },
+      ));
+      assert.equal(res.status, status);
+      assert.equal(await res.text(), 'denied by origin');
+      assert.equal(res.headers.get('Content-Type'), 'text/html; charset=UTF-8');
+      // 保存はしない (直れば次のリクエストから戻る)
+      assert.equal(res.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
+      // クエリと ORIGIN (機密 locator) はログに入れない
+      assert.deepEqual(warned, [{
+        message: 'origin denied the request',
+        ray: 'ray-1',
+        path: '/docs/perl/perl.pod',
+        status,
+      }]);
+    });
+  }
+
+  // 正常な応答と、アプリが日常的に返す 404 では何も出さない
+  // (wrangler.jsonc が invocation_logs を切っているのと同じ理由)
+  for (const status of [200, 404]) {
+    it(`${status} ではログを出さない`, async () => {
+      originResponse = () => new Response('body', { status });
+      const { res, warned } = await capture(() => proxy('https://perldoc.jp/'));
+      assert.equal(res.status, status);
+      assert.deepEqual(warned, []);
+    });
+  }
 });
 
 // 全パスの GET/HEAD の status 200 はエッジの二層でキャッシュする
@@ -393,7 +514,7 @@ describe('Workers Cache 向けレスポンスヘッダー', () => {
   });
 
   it('Worker 自身の 502 も no-store', async () => {
-    globalThis.fetch = () => Promise.reject(new TypeError('network error'));
+    cloudRun.fetch = () => Promise.reject(new TypeError('network error'));
     const res = await proxy('https://perldoc.jp/');
     assert.equal(res.status, 502);
     assert.equal(edgeControl(res), 'no-store');

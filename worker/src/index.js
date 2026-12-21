@@ -1,8 +1,15 @@
-import { assertValidOrigin } from './origin.js';
+import { ORIGIN_BINDING, assertValidOrigin } from './origin.js';
 
 // perldoc.jp のリクエストを Cloud Run (<service>.run.app) にリバースプロキシする。
 // ORIGIN は scripts/deploy.sh が Worker の secret として注入する
 // (--secrets-file。.github/workflows/deploy-worker.yml)。
+//
+// Cloud Run は IAM 認証付き (allUsers の run.invoker 無し) で動かし、origin への
+// fetch は federated_credentials binding (env.CLOUD_RUN) を通す。binding が
+// Worker の OIDC トークンを Google の ID トークンへ交換して
+// X-Serverless-Authorization に載せるので、このコードは資格情報を一切持たない
+// (docs/cloud-run.md §10 の「Cloud Run の IAM 認証」)。binding も
+// scripts/deploy.sh がデプロイのたびに設定へ足す (scripts/render-config.mjs)。
 export default {
   async fetch(request, env) {
     // origin 側の障害や設定ミスをそのまま例外にすると、利用者には Cloudflare の
@@ -33,6 +40,13 @@ export default {
 
 async function proxy(request, env, url) {
   assertValidOrigin(env.ORIGIN);
+  // binding の無いデプロイで素の fetch() にフォールバックしない。認証なしの
+  // リクエストは Cloud Run が 403 で断るので害は無いが、利用者へ Google の
+  // 403 ページを返し続けるより、設定ミスとして 502 とログに倒す
+  const cloudRun = env[ORIGIN_BINDING];
+  if (!cloudRun || typeof cloudRun.fetch !== 'function') {
+    throw new Error(`${ORIGIN_BINDING} binding is not configured`);
+  }
 
   if (isScannerPath(url.pathname)) {
     // このサイトに存在したことのない path への既知のスキャン (issue #89)。
@@ -150,7 +164,30 @@ async function proxy(request, env, url) {
       cacheTtlByStatus: { '200': ORIGIN_CACHE_TTL, '201-599': -1 },
     };
   }
-  const response = await fetch(target, init);
+  // binding は target_url (= ORIGIN) のホスト以外への送信を断り、
+  // redirect: 'manual' を強制する。コードが X-Serverless-Authorization を
+  // 付けていても binding が落として自分の ID トークンに置き換えるので、
+  // クライアント由来の同名ヘッダーは Cloud Run の認証に届かない
+  // 宛先は文字列で渡す。Cloudflare のドキュメントが示す呼び方は文字列の URL だけで、
+  // URL オブジェクトを binding が受け付けるかは書かれていない
+  const response = await cloudRun.fetch(target.href, init);
+
+  // Cloud Run の IAM が断った応答 (呼び出し用 SA に run.invoker が無い 403、
+  // ID トークンが受け付けられない 401) は例外にならず、Google のエラーページとして
+  // そのまま返る。応答は変えない。403 はアプリの側も返すので
+  // (Plack::Middleware::Static は、/static/.../x のように 2 つ以上のドットだけから
+  // なる要素を含む path を 403 で断る)、502 に変えると
+  // その応答まで作り変えてしまう。ログにだけ残し、IAM の設定が外れて大半の
+  // リクエストが断られている状態を Workers Logs から見分けられるようにする
+  // (docs/cloud-run.md §10 の「障害の見え方」)
+  if (response.status === 401 || response.status === 403) {
+    console.warn({
+      message: 'origin denied the request',
+      ray: request.headers.get('CF-Ray'),
+      path: url.pathname,
+      status: response.status,
+    });
+  }
 
   // 外側の Workers Cache (wrangler.jsonc の cache.enabled。HIT ではこの
   // Worker 自体が起動しない) はレスポンスヘッダーで制御する。無指定は
@@ -298,7 +335,11 @@ function safeUrl(value) {
 // Error 以外が投げられてもログの組み立てで落ちないようにする。
 // String() 自体が投げる値もある (Object.create(null) は toString を持たない)。
 // run.app のホスト名は削る (§7: ORIGIN は機密 locator。ランタイムの fetch
-// エラーが接続先を含んでも Workers Logs に実ホスト名を残さない)
+// エラーが接続先を含んでも Workers Logs に実ホスト名を残さない)。
+// binding のエラーは先頭に安定したコード (gcp_exchange_denied など) を持ち、
+// 続けて照合に使われた aud や主体を載せる。そこに入る project number と
+// サービスアカウントの project ID も同じ分類なので削る。コードと、Cloudflare 側の
+// 識別子 (iss のアカウント ID、sub の worker:<WORKER_ID>) は残す
 function describe(error) {
   try {
     if (error instanceof Error) return redact(`${error.name}: ${error.message}`);
@@ -309,5 +350,8 @@ function describe(error) {
 }
 
 function redact(text) {
-  return text.replace(/[0-9a-z.-]+\.run\.app/gi, '<origin>');
+  return text
+    .replace(/[0-9a-z.-]+\.run\.app/gi, '<origin>')
+    .replace(/[0-9a-z._-]+@[0-9a-z.:-]+\.gserviceaccount\.com/gi, '<service-account>')
+    .replace(/\bprojects\/[0-9a-z:._-]+/gi, 'projects/<project>');
 }
