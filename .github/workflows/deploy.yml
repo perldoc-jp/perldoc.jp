@@ -60,12 +60,12 @@ jobs:
       translation-sha: ${{ steps.translation.outputs.sha }}
 
     steps:
-      # 外部 action はコミット SHA にピン留めする (この workflow は WIF の
+      # 外部 action は actions.lock でコミットに固定する (この workflow は WIF の
       # デプロイ資格情報と master への書き込み権限を扱うため、タグの付け替えに
-      # よる改竄の影響を受けないようにする)。更新時は SHA とコメントのバージョンを
-      # 両方書き換えること
+      # よる改竄の影響を受けないようにする)。uses: を変えたら gh actions-lock を
+      # 実行すること
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
 
       - name: Resolve translation HEAD
         id: translation
@@ -93,7 +93,7 @@ jobs:
       # 日次 schedule で動くので、7 日の未使用による eviction には基本かからない
       - name: Restore CPAN dependencies
         id: deps
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6.1.0
         with:
           path: local
           key: perl-deps-${{ steps.perl.outputs.abi }}-trixie-${{ hashFiles('cpanfile.snapshot') }}
@@ -239,14 +239,14 @@ jobs:
       # years ジョブが data/years.pl を書き戻していれば、そのコミットをビルドの
       # ソースにする。書き戻しが無い run では github.sha と同じ値になる
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.years.outputs.app-sha }}
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@v3.0.0
         with:
           # WIF provider と SA email は secret から構築する。project number /
           # project ID を variable として公開しないため (§7)。値を変えるときは
@@ -260,7 +260,7 @@ jobs:
       # SDK の版も固定する。gcloud は run ごとに新しい版が降ってくると、
       # デプロイの引数解釈や既定値の変更がそのまま本番の挙動差になる。
       # 上げるときは §8 の手動手順をその版で一度通してから上げること
-      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - uses: google-github-actions/setup-gcloud@v3.0.1
         with:
           version: '584.0.0'
 
@@ -300,7 +300,7 @@ jobs:
       # 落としても失うものは無い
       - name: Build and push image
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: docker/build-push-action@v7.4.0
         # build record artifact と job summary には build inputs (project ID 入りの
         # image tag / cache 参照) がそのまま入る。§7 の分類ではどちらも出せない
         # (artifact は公開リポジトリでは実質公開で、secret マスクも効かない)
@@ -506,7 +506,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
 
       # Cloud Run のトラフィックの切り替えは即時ではなく、移行のあいだは新旧
       # どちらのリビジョンにもリクエストが届きうる (Cloud Run のドキュメント

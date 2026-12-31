@@ -1,0 +1,29 @@
+name: verify-lockfile
+
+# .github/workflows/actions.lock が uses: と食い違っていないか、固定した
+# コミットが上流のタグと今も一致しているかを確かめる。食い違ったままマージ
+# すると、対象の workflow (deploy.yml を含む) が master で起動できなくなる。
+# actions.lock の運用は docs/dependency-updates.md の「GitHub Actions (actions.lock)」を参照
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # verify/vX.Y.Z という形のタグは Renovate が版として読めず、自動では
+      # 上がらない。renovate.yml の renovate-version を上げるときに一緒に上げる
+      - name: Verify actions.lock
+        uses: github/gh-actions-lock@verify/v0.5.1

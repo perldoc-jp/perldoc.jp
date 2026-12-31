@@ -41,7 +41,7 @@ jobs:
       changed: ${{ steps.diff.outputs.changed }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -91,7 +91,7 @@ jobs:
 
       - name: Upload result
         if: steps.diff.outputs.changed == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: cpan-update
           path: |
@@ -114,7 +114,7 @@ jobs:
     steps:
       - name: Create installation token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@v3.3.0
         with:
           client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
@@ -125,20 +125,20 @@ jobs:
           # 前回の PR ブランチを新しい master の上に作り直して force push すると、
           # その間に master で変わった .github/workflows/ も ref の更新に含まれ、
           # workflows 権限の無い token では push が拒否される (Renovate が毎月
-          # action の SHA を書き換えるので、前月の PR が残っていれば毎回起きる)。
+          # action の版を書き換えるので、前月の PR が残っていれば毎回起きる)。
           # このジョブは artifact を検査してコミットするだけで何も実行しない
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
 
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
 
       - name: Download result
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: cpan-update
           path: ${{ runner.temp }}/cpan-update

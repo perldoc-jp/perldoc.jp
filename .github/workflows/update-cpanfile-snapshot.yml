@@ -20,7 +20,7 @@ jobs:
 
     steps:
     - name: Checkout
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@v7.0.1
       with:
         ref: ${{ github.head_ref }}
 
@@ -36,7 +36,7 @@ jobs:
         docker run --rm -v $(pwd):/usr/src/app perl-app-image bash -c 'carton install'
         sha256sum cpanfile > cpanfile.target
 
-    - uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7.2.1
+    - uses: stefanzweifel/git-auto-commit-action@v7.2.1
       with:
         commit_user_name: GitHub Actions
         commit_user_email: noreply@github.com

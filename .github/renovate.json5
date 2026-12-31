@@ -121,11 +121,13 @@
       groupName: 'github-actions minor and patch',
     },
     {
-      description: 'SHA ピン留めした action の digest 更新は受け入れない',
+      description: 'action の digest 更新は受け入れない',
       // digest 更新は「バージョンタグはそのままで SHA だけを、そのタグが今
       // 指しているコミットへ差し替える」。上流でタグが付け替え (force push)
       // されると中身が入れ替わるが、Renovate はタグの当初の公開日で経過日数を
       // 見るため、差し替え後のコミットでも 7 日待ちを即座に通過しうる。
+      // コミットは actions.lock が固定していて uses: に SHA は無いので、通常は
+      // digest 更新自体が起きない。uses: に SHA を直接書いた場合への備え。
       // minor/patch/major によるバージョン変更は引き続き更新対象にする
       matchManagers: ['github-actions'],
       matchUpdateTypes: ['digest'],

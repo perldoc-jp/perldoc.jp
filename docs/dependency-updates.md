@@ -47,7 +47,7 @@ worker-test) を通るので、動かない更新はマージ前に落ちる。
 | 対象 | manager | 備考 |
 |---|---|---|
 | `worker/package.json` (+ lock file) | `npm` | msw / wrangler。lock file も Renovate が更新する |
-| `.github/workflows/*.yml` の `uses:` | `github-actions` | SHA ピン留めを保ったまま、SHA と `# vX.Y.Z` コメントの両方を書き換える |
+| `.github/workflows/*.yml` の `uses:` | `github-actions` | タグを書き換え、同じ PR で `actions.lock` も更新する (後述の「GitHub Actions (actions.lock)」) |
 | `.github/workflows/*.yml` の `node-version:` | `github-actions` | test.yml と deploy-worker.yml が同じ版なので 1 PR にまとまる |
 | `Dockerfile` の `FROM perl:...` | `dockerfile` | base と runtime の 2 箇所を必ず同じ PR で動かす |
 | `cpanfile.snapshot` | (Renovate 外) | update-cpan-deps.yml が月 1 回、同じ 7 日待ちで解決し直す |
@@ -70,8 +70,12 @@ perl は minor が奇数の版 (5.43, 5.45, …) が開発版で、docker-perl �
 
 上流でタグが付け替え (force push) されると、同じタグの指す中身が入れ替わる。
 Renovate はタグの当初の公開日で経過日数を見るため、差し替え後のコミットでも
-7 日待ちを即座に通過しうる。SHA ピン留めは「タグが付け替えられても中身が変わら
+7 日待ちを即座に通過しうる。コミットの固定は「タグが付け替えられても中身が変わら
 ない」ための措置なので、それを自動で追随させると意味が薄れる。
+
+コミットは `actions.lock` が固定していて `uses:` に SHA は書かないので、通常は
+digest 更新自体が起きない。`uses:` に SHA を直接書いた場合への備えとして残して
+いる。
 
 minor / patch / major によるバージョン変更は引き続き更新対象。
 
@@ -84,8 +88,8 @@ GA になり、今は設定しなくても既定で 3 日待つ。この repo �
 - **Perl (cpanfile) の manager がある**。Dependabot に Perl の ecosystem は
   無い。ただし後述のとおり、この repo では結局 cpanfile manager を使わず、
   CPAN は専用の workflow で更新している
-- **`.github/workflows/` の SHA ピン留めと `# vX.Y.Z` コメントの整合を保った
-  まま更新できる**。digest 更新だけを個別に無効にすることもできる
+- **`uses:` と `actions.lock` を同じ PR で更新できる** (これは Dependabot も
+  対応している)。digest 更新だけを個別に無効にすることもできる
 - **公開日が取れない版の扱いを選べる** (`minimumReleaseAgeBehaviour`)。
   Dependabot の cooldown にこの区別は無い
 
@@ -177,6 +181,36 @@ pull-requests / workflows で、workflows は前回の PR ブランチを新し�
 5. Renovate が Dependabot alert を読んで脆弱性 PR を作れることを確認する
 6. Dependabot security updates を無効化する
 
+## GitHub Actions (actions.lock)
+
+workflow が使う action は、`uses:` にはタグ (`actions/checkout@v7.0.1`) を書き、
+実際に動かすコミットは
+[.github/workflows/actions.lock](../.github/workflows/actions.lock) で固定する。
+GitHub Actions は、このファイルに載っている workflow では記録されたコミットを
+実行する。`uses:` に SHA を直接書く方式と違い、action が内部で使う別の action まで
+固定できる。
+
+ファイルは [gh-actions-lock](https://github.com/github/gh-actions-lock) が生成する。
+手では編集しない。workflow を足したり `uses:` を変えたりしたら、次を実行して
+workflow と一緒にコミットする。
+
+```sh
+gh extension install github/gh-actions-lock   # 初回のみ
+gh actions-lock
+```
+
+- **Renovate の PR では自動で更新される**。Renovate が `uses:` を上げるときに
+  `gh actions-lock` を実行し、同じ PR に入れる。設定は要らない
+- **PR ごとに
+  [verify-lockfile.yml](../.github/workflows/verify-lockfile.yml) が検証する**。
+  更新し忘れのほか、固定したコミットと上流のタグの食い違い (タグの付け替え) でも
+  失敗する。後者は `--accept-moved` で通す前に、上流で何が起きたかを確かめる
+- **エラーを消すために `actions.lock` を削除しない**。すべてのタグを今の指す先で
+  解決し直すことになり、付け替えられたタグもそのまま受け入れてしまう
+- **コンテナイメージは対象外**。`deploy.yml` の `container: perl:...` には
+  「digest で固定されていない」という警告が出るが、可変タグを使う方針
+  (後述の「Docker イメージの公開日」) なのでそのままにしている
+
 ## Renovate 自身の版を上げる
 
 renovate.yml の `renovate-version` は、タグではなくコンテナの digest まで
@@ -196,7 +230,7 @@ curl -sS https://registry.npmjs.org/renovate | \
   sort | awk -v cut="$(date -u -d '7 days ago' +%FT%TZ)" '$1 <= cut' | tail -1
 
 # そのバージョンのコンテナ digest を取る
-VER=44.39.1
+VER=45.51.0
 TOKEN=$(curl -sS "https://ghcr.io/token?scope=repository:renovatebot/renovate:pull&service=ghcr.io" | jq -r .token)
 curl -sSI -H "Authorization: Bearer $TOKEN" \
   -H 'Accept: application/vnd.oci.image.index.v1+json' \
@@ -206,6 +240,22 @@ curl -sSI -H "Authorization: Bearer $TOKEN" \
 得られた値を `renovate-version: <version>@<digest>` の形で書き、コメントの
 公開日も併せて更新する。実行されるイメージを決めるのは digest なので、
 バージョンと digest は必ずセットで書き換えること。
+
+Renovate は `actions.lock` の再生成に使う `gh-actions-lock` の版を自身の既定値
+(`constraints.ghActionsLock`) として持っている。Renovate を上げるときは、
+[verify-lockfile.yml](../.github/workflows/verify-lockfile.yml) の
+`github/gh-actions-lock@verify/vX.Y.Z` もその既定値に揃え、`gh actions-lock` を
+実行する。`verify/vX.Y.Z` という形のタグは Renovate が版として読めず、自動では
+上がらない。
+
+```sh
+# その版の Renovate が使う gh-actions-lock の版
+curl -sS "https://raw.githubusercontent.com/renovatebot/renovate/$VER/lib/config/options/index.ts" | grep ghActionsLock
+```
+
+Renovate を 44.39.1 へ戻してはいけない。既定の v0.1.7 はリリースが公開されて
+おらずインストールに失敗するため、action を更新する PR で `actions.lock` が
+更新されなくなる。
 
 ## App token が侵害されたときにできること
 
