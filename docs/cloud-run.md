@@ -97,7 +97,8 @@ perldoc.jp を Google Cloud Run で動かすための構成と、初期セット
   汎用名) やクローラの正当なリクエスト (`/sitemap.xml`) は含めない。アプリの
   ルートに当たって DB を引いた結果の 404 (`/pod/WWW::SourceForge` など) は
   この対象ではなく、従来どおり origin まで届く (issue #89)。
-- **Cloud Run は IAM 認証付きで動かす** (`allUsers` に `run.invoker` を与えない)。
+- **Cloud Run は IAM 認証付きで動かす** (`allUsers` に `run.invoker` を与えず、
+  呼び出しを IAM で照合する設定である Invoker IAM チェックも無効にしない)。
   認証の無いリクエストは Cloud Run のフロントエンドが 403 で断り、コンテナには
   届かない。Worker は federated_credentials binding を通して、鍵を持たずに呼び出し用
   サービスアカウントの ID トークンを付ける (§10 の「Cloud Run の IAM 認証」)。
@@ -115,7 +116,8 @@ perldoc.jp を Google Cloud Run で動かすための構成と、初期セット
   認証済みのリクエストだけで、その主体は `X-Forwarded-Host` などを自由に送れる。
   これを許容しているのは、該当する主体がもともとイメージやサービスの設定を
   書き換えられる側 (デプロイ用 SA、プロジェクトの管理者) で、ヘッダーの詐称で
-  得るものが無いからである。IAM 認証を外す (`allUsers` に `run.invoker` を戻す) と、
+  得るものが無いからである。IAM 認証を外す (`allUsers` に `run.invoker` を戻す、
+  または Invoker IAM チェックを無効にする) と、
   誰でも run.app へ直接 `X-Forwarded-Host: evil.example` を送って Location を
   そのホストへ向けられる状態に戻る。
 
@@ -216,7 +218,8 @@ API 有効化時に自動で作られプロジェクトレベルの `roles/run.s
 サービス単位で IAM を付与する (§5) には、リソースとしてのサービスが先に存在している
 必要がある。Artifact Registry にはまだイメージが無いので、Google が公開している
 プレースホルダイメージで作る。サービスは非公開 (IAM 認証付き) で作り、Worker からの
-呼び出しは §10 の「Cloud Run の IAM 認証」で許可する。
+呼び出しは §10 の「Cloud Run の IAM 認証」で許可する。Invoker IAM チェック (同じ節) は
+既定で有効なので、ここでは指定しない。
 
 ```sh
 gcloud run deploy perldoc-jp \
@@ -248,7 +251,12 @@ gcloud run deploy perldoc-jp \
   与えない) を指定するのはこの初回作成時のみ、以後のデプロイは IAM に触れない。
   デプロイ用 SA (§5) が IAM を書き換えられる権限を持たないためである。
   呼び出し用 SA の run.invoker (§10) が消えた場合も、allUsers が足された場合も
-  自己修復されないので、§8 の確認で検出する。設定を変えるときは deploy.yml 側も
+  自己修復されないので、§8 の確認で検出する。Invoker IAM チェックも同じで、
+  デプロイはこの設定を変えない (gcloud 596.0.2 の実装では、`--invoker-iam-check` /
+  `--no-invoker-iam-check` を明示したときだけ書き換える。deploy.yml はどちらも
+  渡さない。2026-12 の本番でも、サービスを最後に更新したのがデプロイ用 SA だった
+  時点で、無効の設定がそのまま残っていた)。無効になっていれば、IAM ポリシーが正しくてもサービスは公開の状態に
+  なり、自己修復もされない。これも §8 で確認する。設定を変えるときは deploy.yml 側も
   合わせて更新すること。
 - ただし、この自己修復が働くのは `gcloud run deploy` を実際に実行した run に
   限る。稼働中のリビジョンが指す digest とビルドした digest が一致する run は
@@ -683,9 +691,23 @@ gcloud logging read \
 # 上で自分に付けた run.invoker が残っていないことも、ここで見る
 gcloud run services get-iam-policy perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION"
+
+# Invoker IAM チェックが無効になっていないこと。出力に
+# run.googleapis.com/invoker-iam-disabled: 'true' の行が無ければ有効である
+# (2026-12 に有効へ戻したときは、行そのものが消えた)。無効だと、上の IAM
+# ポリシーに allUsers が居なくても認証の無いリクエストが通る。get-iam-policy には
+# 現れず、デプロイでも自己修復されない
+gcloud run services describe perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" --format='yaml(metadata.annotations)'
 ```
 
 `$URL` が空になる場合は `gcloud run deploy` が最後に表示する `Service URL:` を使う。
+
+認証なしの直アクセスが 200 になる場合、サービスは公開の状態にある。IAM を変えた
+直後の反映待ちでなければ、`allUsers` / `allAuthenticatedUsers` が IAM ポリシーに
+居るか、Invoker IAM チェックが無効になっているかのどちらか (または両方) である。
+上の 2 つのコマンドで見分け、§10 の「Cloud Run の IAM 認証」にある切り替え手順の
+5 で閉じる。
 
 master へ merge すると以降は Deploy workflow が自動で回り、この手順は不要になる。
 
@@ -915,8 +937,30 @@ binding は `scripts/deploy.sh` で定義する。`wrangler.jsonc` を直接
 
 #### Cloud Run の IAM 認証
 
-Cloud Run は `allUsers` に `run.invoker` を与えずに動かし、Worker だけが呼べるように
-する。Worker 側は Cloudflare の federated_credentials binding
+Cloud Run は認証なしでは呼べない状態で動かし、Worker だけが呼べるようにする。
+
+Cloud Run のサービスを認証なしで呼べる状態 (公開) にする方法は 2 つある
+(<https://docs.cloud.google.com/run/docs/authenticating/public>)。IAM 認証が
+成り立つのは、どちらも閉じているときに限る。
+
+- `allUsers` に `roles/run.invoker` を与える。`gcloud run deploy` の
+  `--allow-unauthenticated` が行うのはこちらである (gcloud 596.0.2 の実装で確認)
+- サービスの Invoker IAM チェックを無効にする (`--no-invoker-iam-check`、または
+  コンソールの Security タブの「Allow public access」)。無効のあいだは、IAM
+  ポリシーに `allUsers` が居なくても認証の無いリクエストが通る。この設定は
+  `get-iam-policy` には現れず、サービスの注釈
+  `run.googleapis.com/invoker-iam-disabled: 'true'` として残る
+
+チェックは既定で有効である。それでも、2026-12 に本番を切り替えたときは無効に
+なっていて、IAM ポリシーに `allUsers` の無い状態でも認証なしの直アクセスが 200 の
+ままだった (無効になった経緯は分かっていない)。そのため、切り替え手順と §8 の確認では、
+IAM ポリシーとこのチェックの両方を見る。
+
+Google のドキュメントは、このチェックの切り替えに `run.services.setIamPolicy` を
+求めている。デプロイ用 SA の `roles/run.developer` はこの権限を含まないので (§5)、
+デプロイ用 SA からは切り替えられないはずだが、試してはいない。
+
+Worker 側は Cloudflare の federated_credentials binding
 (<https://developers.cloudflare.com/workers/configuration/federated-credentials/google-cloud/>)
 を使い、鍵や共有シークレットをどこにも置かない。
 
@@ -1075,7 +1119,8 @@ Cloud Run まで通すには、staging の WORKER_ID を通す条件と付与が
 本番の 502 になる。
 
 **公開のサービスから切り替える手順**。Worker が binding 経由で呼ぶようになっても、
-`allUsers` の `run.invoker` が残っている間は従来どおり誰でも呼べる。公開を外すのは
+サービスが公開のあいだ (`allUsers` の `run.invoker` が残っている、または Invoker IAM
+チェックが無効) は従来どおり誰でも呼べる。公開を外すのは
 最後にする。staging では検証しない (上のとおり、provider は本番の Worker しか
 通さない)。binding が実際にトークンを得られるかは、3 で本番の Worker を切り替えた
 時点で初めて分かる。
@@ -1100,9 +1145,10 @@ Cloud Run まで通すには、staging の WORKER_ID を通す条件と付与が
    ```
    200 が確かめているのは、binding が ID トークンを得て Cloud Run が応答した
    ところまでである。トークンの交換が 1 の条件と付与を通ったので、API で調べた
-   WORKER_ID が実際のトークンの `sub` と同じだったことも分かる。`allUsers` が
-   残っている間は Cloud Run が誰からのリクエストも通すので、呼び出し用 SA の
-   `run.invoker` はこの時点では試されていない。200 であれば、deploy のログの
+   WORKER_ID が実際のトークンの `sub` と同じだったことも分かる。サービスが公開の
+   あいだは Cloud Run が誰からのリクエストも通すので、呼び出し用 SA の
+   `run.invoker` も、Cloud Run がこのトークンを受け付けるかどうかも、この時点では
+   試されていない。200 であれば、deploy のログの
    `Subject` が 1 で書いた WORKER_ID と食い違っていても、何も変えない。502 なら
    下の「戻し方」に従う
 4. 公開を外す前に、「動作確認」の 3 の curl を `BASE=https://perldoc.jp` で一通り
@@ -1118,22 +1164,40 @@ Cloud Run まで通すには、staging の WORKER_ID を通す条件と付与が
    - **purge が、binding 越しに保存した内側のキャッシュも消すこと**
      (同じ手順の `probe c` に `age` が付かない)。消えなければ、Cloud Run のデプロイの
      後も古い応答が最大 24 時間残る (直し方は「動作確認」の `probe` の説明)
-5. 公開を外す。その前に、`roles/run.invoker` の members に呼び出し用 SA
+5. 公開を外す。公開の経路は 2 つあるので (この節の冒頭)、両方を閉じる。その前に、
+   `roles/run.invoker` の members に呼び出し用 SA
    (`serviceAccount:perldoc-jp-invoker@...`) が居ることを確かめる。居ないまま外すと、
    全リクエストが 403 になる:
    ```sh
    gcloud run services get-iam-policy perldoc-jp \
      --project="$PROJECT_ID" --region="$REGION"
    ```
-   確かめたら外す。反映には数分かかることがある:
+   確かめたら、members に `allUsers` が居れば外す。反映には数分かかることがある:
    ```sh
    gcloud run services remove-iam-policy-binding perldoc-jp \
      --project="$PROJECT_ID" --region="$REGION" \
      --member=allUsers --role=roles/run.invoker
    ```
+   続けて、Invoker IAM チェックが無効になっていないかを見る:
+   ```sh
+   gcloud run services describe perldoc-jp \
+     --project="$PROJECT_ID" --region="$REGION" --format='yaml(metadata.annotations)'
+   ```
+   出力に `run.googleapis.com/invoker-iam-disabled: 'true'` の行があれば無効なので、
+   有効にする。行が無ければ有効で、何もしない:
+   ```sh
+   gcloud run services update perldoc-jp \
+     --project="$PROJECT_ID" --region="$REGION" --invoker-iam-check
+   ```
+   Cloud Run が Worker のトークンを初めて照合するのは、2 つのうち後に閉じたほうが
+   反映された時点である。閉じる操作の前から 3 の curl を数秒おきに繰り返し、
+   401 や 403 が返り始めたら下の「戻し方」に従う。2026-12 の本番では、チェックを
+   有効にすると数分以内に直アクセスが 403 へ変わり、有効にした後の出力からは
+   上の行が消えた
 6. 3 の curl をもう一度通し (クエリが変わるのでキャッシュに当たらない)、§8 の
-   「認証なしの直アクセスが断られること」と `get-iam-policy` の確認を行う。反映を
-   待つ数分のあいだは、curl を繰り返して 200 が続くことを見る
+   「認証なしの直アクセスが断られること」、`get-iam-policy`、Invoker IAM チェックの
+   確認を行う。反映を待つ数分のあいだは、curl を繰り返して 200 が続くことを見る。
+   反映を待っても直アクセスが 200 のままなら、5 の 2 つのどちらかが閉じていない
 
 **戻し方**。症状によって、戻すものが違う。
 
@@ -1150,13 +1214,24 @@ Worker を戻す。順序が逆だと、戻した Worker のリクエストが�
 403 で断られる。
 
 5 の後に 403 や 401 が返るなら、Cloud Run の IAM が Worker のリクエストを断って
-いる。まず公開を戻す。Worker は binding を使ったままで動く:
+いる。まず公開を戻す。Worker は binding を使ったままで動く。公開は、5 で閉じた
+2 つのうち片方を開ければ戻るので、5 で最後に行った操作の逆を行う:
 
 ```sh
+# 5 で Invoker IAM チェックを有効にした場合
+gcloud run services update perldoc-jp \
+  --project="$PROJECT_ID" --region="$REGION" --no-invoker-iam-check
+
+# チェックが元から有効で、5 で allUsers を外した場合
 gcloud run services add-iam-policy-binding perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" \
   --member=allUsers --role=roles/run.invoker
 ```
+
+どちらのコマンドも実行したことはない。チェックが無効で `allUsers` の無い状態で
+直アクセスが通ることは、2026-12 の切り替えのときに観測している。`allUsers` への
+付与は、組織ポリシー (domain restricted sharing) がそれを制限しているプロジェクト
+では失敗する、と Google のドキュメントにある。
 
 公開を戻した状態は切り替えの前と同じである。呼び出し用 SA の `run.invoker` が
 付いているか (下の表) を確かめ、原因を直してから 5 をやり直す。
@@ -1672,10 +1747,12 @@ run.app を直接呼べる。この手順どおりに作った状態では次の
 
 残る前提は次のとおり。
 
-- この保護は Cloud Run の IAM ポリシーだけに依っている。`allUsers` /
-  `allAuthenticatedUsers` に `run.invoker` が付くと、公開の状態に戻る。デプロイは
-  IAM に触れず (§4)、崩れても自己修復されないので、§8 の `get-iam-policy` で
-  確認する
+- この保護は Cloud Run の 2 つの設定だけに依っている。IAM ポリシーで `allUsers` /
+  `allAuthenticatedUsers` に `run.invoker` が付くか、サービスの Invoker IAM
+  チェックが無効になると、公開の状態に戻る (「Cloud Run の IAM 認証」の冒頭)。
+  後者は `get-iam-policy` に現れない。デプロイはどちらにも触れず (§4)、崩れても
+  自己修復されないので、§8 の `get-iam-policy`、注釈の確認、認証なしの直アクセスの
+  3 つで確認する
 - 呼び出し用 SA を名乗れるのは、provider の条件と `roles/iam.workloadIdentityUser` の
   付与の両方が指す WORKER_ID の Worker (本番の Worker) だけである。その Worker を
   デプロイできる者
@@ -2018,7 +2095,8 @@ docs.json を毎回 `?time=<ミリ秒>` 付きで取る。この URL は毎回�
   時間がかかる。どれも、戻した後の Worker が Cloud Run を呼べる状態であることが
   前提になる。
   binding を持たない version へ戻すなら、Cloud Run が公開されている (`allUsers` に
-  `run.invoker` がある) 必要がある (§10 の「Cloud Run の IAM 認証」の「戻し方」)。
+  `run.invoker` があるか、Invoker IAM チェックが無効) 必要がある (§10 の
+  「Cloud Run の IAM 認証」の「戻し方」)。
   - **`wrangler rollback`**: Cloudflare 側の操作だけで、指定した version を 100% の
     トラフィックで有効にし直す。version はコードと binding を含むので
     (<https://developers.cloudflare.com/workers/configuration/versions-and-deployments/>)、
