@@ -10,11 +10,18 @@
 // 中継されず、ネットワークエラーも 500 応答に化ける。ヘッダの組み立てと
 // origin 障害時の 502 は proxy.test.js が Workers の意味論のまま検証している。
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
-import { createTestHarness } from 'wrangler';
+import { createTestHarness, experimental_readRawConfig } from 'wrangler';
+
+import { parseJsonc, renderConfig } from '../scripts/render-config.mjs';
+import { ORIGIN_BINDING } from '../src/origin.js';
 
 // 厳格な ORIGIN の検証 (src/origin.js) を通す必要があるので、stub も
 // run.app のホスト名にする
@@ -24,14 +31,40 @@ const network = setupServer(
   http.get(`${ORIGIN}/*`, () => HttpResponse.text('origin body')),
 );
 
-const configPath = new URL('../wrangler.jsonc', import.meta.url);
+// デプロイと同じ生成器 (scripts/render-config.mjs) で、wrangler.jsonc に
+// Cloud Run 呼び出し用の binding を足した設定を作って読ませる。binding が
+// wrangler.jsonc の他の設定と一緒に実 wrangler の検証を通ることも、ここで
+// 確かめていることになる
+const sourceConfigPath = new URL('../wrangler.jsonc', import.meta.url);
+const workDir = mkdtempSync(join(tmpdir(), 'pjp-integration-'));
+const configPath = join(workDir, 'wrangler.json');
+writeFileSync(configPath, JSON.stringify(renderConfig({
+  source: readFileSync(sourceConfigPath, 'utf8'),
+  origin: ORIGIN,
+  workloadIdentityProvider:
+    'projects/123456789012/locations/global/workloadIdentityPools/workers/providers/cloudflare',
+  serviceAccount: 'perldoc-jp-invoker@stub-project.iam.gserviceaccount.com',
+})));
+
+// federated_credentials binding は Cloudflare 上でしか資格情報を得られず、
+// ローカルの workerd では fetch が失敗する。テストでは binding を、受けた
+// リクエストをそのまま fetch する Worker に差し替える (その fetch は harness が
+// Node 側へ中継し、MSW が横取りする)。本物の binding が担う ID トークンの
+// 付与と target_url 以外への送信拒否は、ここでは再現されない
+const stubPath = join(workDir, 'origin-stub.js');
+writeFileSync(stubPath, 'export default { fetch: (request) => fetch(request) };\n');
+const originStub = {
+  config: { name: 'origin-stub', main: stubPath, compatibility_date: '2026-07-25' },
+};
+const bindingOverrides = { [ORIGIN_BINDING]: 'origin-stub' };
+
 const production = createTestHarness({
-  workers: [{ configPath, vars: { ORIGIN } }],
+  workers: [{ configPath, vars: { ORIGIN }, bindingOverrides }, originStub],
 });
 // staging は NOINDEX を上書きせず、wrangler.jsonc の env.staging から
 // 読ませる (設定側の配線が抜けていないかを見る)
 const staging = createTestHarness({
-  workers: [{ configPath, env: 'staging', vars: { ORIGIN } }],
+  workers: [{ configPath, env: 'staging', vars: { ORIGIN }, bindingOverrides }, originStub],
 });
 
 before(async () => {
@@ -49,6 +82,22 @@ after(async () => {
   network.close();
   await production.close();
   await staging.close();
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+// デプロイ用の設定は、scripts/render-config.mjs が自前のパーサー (parseJsonc) で
+// wrangler.jsonc を読んで作る。deploy.test.js は「wrangler.jsonc の内容を
+// そのまま引き継ぐ」ことを見るが、その期待値も同じパーサーで作るので、
+// パーサーが実際の wrangler.jsonc を読み違えても気づけない (読み違えた項目は、
+// デプロイされる設定から黙って消えるか変わる)。wrangler 自身のパーサーが読んだ
+// 結果と突き合わせて、読み方が一致していることを固定する
+describe('wrangler.jsonc の読み取り', () => {
+  it('parseJsonc の結果は wrangler が読んだ設定と一致する', () => {
+    const { rawConfig } = experimental_readRawConfig({
+      config: fileURLToPath(sourceConfigPath),
+    });
+    assert.deepEqual(parseJsonc(readFileSync(sourceConfigPath, 'utf8')), rawConfig);
+  });
 });
 
 describe('実 workerd 上の Worker', () => {
@@ -159,12 +208,36 @@ describe('実 workerd 上の Worker', () => {
   // デプロイされた場合に、origin を叩かず 502 で止まる)
   it('不正な ORIGIN では 502 を返す', async () => {
     const harness = createTestHarness({
-      workers: [{ configPath, vars: { ORIGIN: 'not-a-url' } }],
+      workers: [{ configPath, vars: { ORIGIN: 'not-a-url' }, bindingOverrides }, originStub],
     });
     try {
       await harness.listen();
       const res = await harness.fetch('https://perldoc.jp/');
       assert.equal(res.status, 502);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  // リポジトリの wrangler.jsonc は binding を持たない (scripts/deploy.sh が
+  // デプロイのたびに足す)。binding 無しでデプロイされた Worker が、認証を
+  // 付けない素の fetch() で origin を叩きにいかないこと
+  it('binding の無い設定では origin に届かず 502 を返す', async () => {
+    const captured = [];
+    network.use(
+      http.get(`${ORIGIN}/*`, ({ request }) => {
+        captured.push(request.url);
+        return HttpResponse.text('origin body');
+      }),
+    );
+    const harness = createTestHarness({
+      workers: [{ configPath: sourceConfigPath, vars: { ORIGIN } }],
+    });
+    try {
+      await harness.listen();
+      const res = await harness.fetch('https://perldoc.jp/');
+      assert.equal(res.status, 502);
+      assert.deepEqual(captured, []);
     } finally {
       await harness.close();
     }

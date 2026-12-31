@@ -1,3 +1,11 @@
+// origin (Cloud Run) への接続について、Worker 本体とデプロイ手順が共有する定義。
+
+// Cloud Run を呼ぶ federated_credentials binding の名前。Worker は env からこの
+// 名前で binding を読み (src/index.js)、デプロイ用の設定の生成器は同じ名前で
+// binding を宣言する (scripts/render-config.mjs)。2 か所に別々に書くと、片方だけを
+// 変えたときに「binding の無い Worker」として全リクエストが 502 になる
+export const ORIGIN_BINDING = 'CLOUD_RUN';
+
 // ORIGIN (Cloud Run のサービス URL) の検証。
 //
 // Worker 本体とデプロイ手順の両方から呼ぶ。空でないことだけを見ていると、

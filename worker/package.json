@@ -6,10 +6,10 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19.0"
   },
   "devDependencies": {
     "msw": "3.0.3",
-    "wrangler": "4.157.0"
+    "wrangler": "4.175.0"
   }
 }

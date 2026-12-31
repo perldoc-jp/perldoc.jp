@@ -35,7 +35,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # wrangler は Node 22 以上を要求する。runner の既定バージョンに任せると
+      # wrangler は Node 22.19 以上を要求する (worker/package.json の engines)。
+      # runner の既定バージョンに任せると
       # 更新で足元が変わるので固定する
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -62,16 +63,27 @@ jobs:
         working-directory: worker
         run: npm test
 
-      # デプロイの argv (絶対 --config・environment selector・ORIGIN の注入・
-      # --offline) は worker/scripts/deploy.sh が組み立てる。手順が workflow と
+      # デプロイの argv (絶対 --config・environment selector・ORIGIN と
+      # Cloud Run 呼び出し用 binding の注入・--offline) は worker/scripts/deploy.sh が
+      # 組み立てる。手順が workflow と
       # 手元 (docs/cloud-run.md) に分かれていると、ORIGIN の渡し忘れのような差が
       # 無症状で通る
       # CLOUD_RUN_URL は §7 の分類で機密 locator (cloudflare-production の
       # environment secret)。ログに出ても GitHub が値をマスクする
+      #
+      # CLOUD_RUN_WIF_PROVIDER と CLOUD_RUN_INVOKER_SA は、Worker が IAM 認証付きの
+      # Cloud Run を呼ぶ federated_credentials binding の値 (docs/cloud-run.md §10 の
+      # 「Cloud Run の IAM 認証」)。資格情報ではないが project number / ID を含む
+      # ので同じ environment の secret に置く。wrangler は deploy のログに
+      # target_url と binding の audience (provider のリソース名を含む) を出す。
+      # マスクは secret の完全一致にしか働かないため、deploy.sh は 3 つとも
+      # 受け取った文字列のまま設定へ書く
       - name: Deploy
         working-directory: worker
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ORIGIN: ${{ secrets.CLOUD_RUN_URL }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.CLOUD_RUN_WIF_PROVIDER }}
+          GCP_INVOKER_SERVICE_ACCOUNT: ${{ secrets.CLOUD_RUN_INVOKER_SA }}
         run: ./scripts/deploy.sh production
