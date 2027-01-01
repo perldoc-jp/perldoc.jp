@@ -22,6 +22,7 @@
 # (cpanfile が変わらなければ cpanfile.target も一致したままなので、
 # update-cpanfile-snapshot.yml は走らない)。
 use v5.36;
+use Config qw(%Config);
 use Getopt::Long qw(GetOptions);
 use JSON::PP ();
 use POSIX qw(strftime);
@@ -119,7 +120,7 @@ ROUND: for my $round (1 .. $max_rounds) {
 
         say "  $name: published $rel->{date}, pinning $cand->{name} ($cand->{date})";
         $pin{$dist} = {
-            modules => pin_modules($cand, $new->{$name}),
+            modules => pin_modules($cand, $new->{$name}, "$local"),
             path    => author_path($cand->{download_url}),
             release => $cand->{name},
             skipped => $name,
@@ -219,12 +220,24 @@ sub latest_release_before ($dist, $before) {
 # 固定の requires に使うモジュール名。その配布物が提供するモジュールを全部並べる。
 # cpanm は dist => の指定をモジュール名ごとに覚えるので、1 つだけ固定すると、
 # 同じ配布物の別のモジュール (HTML-Parser なら HTML::Entities に対する
-# HTML::HeadParser) を要求する依存が、それを最新の配布物から入れ直してしまう
-sub pin_modules ($release, $entry) {
+# HTML::HeadParser) を要求する依存が、それを最新の配布物から入れ直してしまう。
+#
+# ただし、自分の名前のファイルを持たないモジュールは除く。provides には、別の
+# モジュールのファイルの中で宣言されたパッケージ (DateTime/Infinite.pm の中の
+# DateTime::Infinite::Past など) も載る。carton は requires のモジュールが入ったか
+# をファイルの有無で確かめるので、これを並べると配布物が入っても「not installed」
+# で失敗する。ファイルの有無は、直前の carton install が入れた local で見る
+sub pin_modules ($release, $entry, $local) {
     my @modules = @{ $release->{provides} // [] };
     @modules = @{ $entry->{provides} } unless @modules;
+    @modules = grep { has_own_file($_, $local) } @modules;
     die "$release->{name}: no modules to pin\n" unless @modules;
     return [ sort @modules ];
+}
+
+sub has_own_file ($module, $local) {
+    my $file = $module =~ s{::}{/}gr . '.pm';
+    return grep { -f "$_/$file" } "$local/lib/perl5", "$local/lib/perl5/$Config{archname}";
 }
 
 # https://cpan.metacpan.org/authors/id/E/ET/ETHER/Try-Tiny-0.30.tar.gz

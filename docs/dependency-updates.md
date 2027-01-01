@@ -323,6 +323,9 @@ update-cpanfile-snapshot.yml は走らない。Dockerfile の deps ステージ�
 同じ配布物の別のモジュールを要求する依存 (HTML-Parser なら、`HTML::Entities` を
 固定しても libwww-perl が要求する `HTML::HeadParser`) がそれを最新の配布物から
 入れ直してしまう。
+ただし、自分の名前のファイルを持たないモジュール (`DateTime/Infinite.pm` の中で
+宣言される `DateTime::Infinite::Past` など) は並べない。carton はファイルの有無で
+導入を確かめるので、並べると配布物が入っても「not installed」で失敗する。
 
 公開日が取れない配布物は「7 日経過した」とみなさず、解決を失敗させる
 (`minimumReleaseAgeBehaviour=timestamp-required` と同じ)。次の場合も失敗する。
