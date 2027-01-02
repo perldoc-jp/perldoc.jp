@@ -402,7 +402,7 @@ describe('origin が 401 / 403 で断ったときのログ', () => {
   }
 
   // 正常な応答と、アプリが日常的に返す 404 では何も出さない
-  // (wrangler.jsonc が invocation_logs を切っているのと同じ理由)
+  // (cloudflare.config.ts が invocationLogs を切っているのと同じ理由)
   for (const status of [200, 404]) {
     it(`${status} ではログを出さない`, async () => {
       originResponse = () => new Response('body', { status });

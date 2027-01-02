@@ -135,7 +135,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7.0.1
 
-    # wrangler は Node 22.19 以上を要求する (worker/package.json の engines)。
+    # cf (Cloudflare CLI) は Node 22.19 以上を要求する (worker/package.json の engines)。
     # deploy-worker.yml と同じ版に固定する
     - uses: actions/setup-node@v7.1.0
       with:
@@ -145,7 +145,7 @@ jobs:
         # lock file の位置をリポジトリルートからの相対で明示する
         cache-dependency-path: worker/package-lock.json
 
-    # 実 workerd で起動するテストがあるので、依存を入れてから回す
+    # 本物の cf でビルドし、実 workerd で起動するテストがあるので、依存を入れてから回す
     - name: Install dependencies
       working-directory: worker
       run: npm ci

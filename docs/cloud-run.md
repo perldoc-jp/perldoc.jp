@@ -400,8 +400,10 @@ Data Access ログは課金対象のため、有効化後にログ量を確認�
 | `CLOUDFLARE_CACHE_PURGE_TOKEN` | environment `cloudflare-cache-purge` の secret (§10 の purge ジョブ) |
 
 Worker の WORKER_ID (§10 の「Cloud Run の IAM 認証」) は、`CLOUDFLARE_ACCOUNT_ID` と
-同じく secret にしない。wrangler が deploy のログに Issuer (account ID を含む) と
-`Subject` (WORKER_ID) として出すので、deploy-worker.yml の公開されたログから読める。
+同じく secret にしない。Wrangler でデプロイしていた頃は、deploy のログに Issuer
+(account ID を含む) と `Subject` (WORKER_ID) として出ていて、deploy-worker.yml の
+公開されたログから読めた (Cloudflare CLI に移した後のログにも出るかは、まだ見て
+いない)。
 この 2 つは Cloudflare が署名する OIDC トークンの発行者と主体の名前で、値を知って
 いてもそのトークンは作れない。
 
@@ -482,18 +484,18 @@ Account Settings / User Details まで含み、この workflow に必要な範�
 差し替えられるため防御にならない)。GCP 側で WIF の attribute-condition (§5) が
 担っている境界の Cloudflare 版にあたる。
 
-staging の Custom Domain の新規作成 (wrangler.jsonc の routes が使う
-Attach Domain API) も、公式 API リファレンス上の必要権限は同じ
+staging の Custom Domain の新規作成 (cloudflare.config.ts の staging の `domains` が
+使う Custom Domain の API) も、公式 API リファレンス上の必要権限は同じ
 Workers Scripts Write とされる。初回の staging デプロイ (= 新規の
 Attach) がこのトークンで成功することを検証する。権限エラーになった場合も
 より広い権限のトークンには替えず、次の順で切り分ける:
 
 1. トークンの Account Resources が対象アカウントを含むか
 2. `CLOUDFLARE_ACCOUNT_ID` が正しいか
-3. wrangler が呼んだ endpoint と 403 応答の内容
+3. cf が呼んだ endpoint と 403 応答の内容
 4. account-owned token 起因が疑われるなら、同じ Workers Scripts のみの
    user-owned token で試す
-5. それでも失敗するなら wrangler の不具合として扱い、Custom Domain は
+5. それでも失敗するなら cf の不具合として扱い、Custom Domain は
    ダッシュボードから作成する (トークンには権限を足さない)
 
 参考: <https://developers.cloudflare.com/fundamentals/api/reference/template/>
@@ -827,7 +829,9 @@ Cache Rules) の条件は、ビルダーを使わず **Edit expression** に式�
 
 #### Worker
 
-実装は `worker/src/index.js`、設定は `worker/wrangler.jsonc`。master への push で
+実装は `worker/src/index.js`、設定は `worker/cloudflare.config.ts`。ビルドと
+デプロイは Cloudflare CLI (`cf`。Cloudflare が Wrangler の後継として既存の
+プロジェクトにも推奨している公式の CLI) で行う。master への push で
 `worker/` が変わったときだけ `.github/workflows/deploy-worker.yml` がデプロイする。
 
 - `X-Forwarded-Host` の付与は必須。`Amon2::Web::redirect` は `Plack::Request->base`
@@ -838,12 +842,12 @@ Cache Rules) の条件は、ビルダーを使わず **Edit expression** に式�
   `REMOTE_ADDR` が実クライアント IP になるわけではない。Cloud Run のフロントエンドが
   受け取った値の末尾に自分から見た接続元 (= Cloudflare の egress IP) を足し、
   `ReverseProxy` は最後の値を採るため。実クライアント IP はヘッダの先頭に残るだけ
-- オリジンの URL は wrangler.jsonc に置かず、デプロイ時に `scripts/deploy.sh` が
+- オリジンの URL は cloudflare.config.ts に置かず、デプロイ時に `scripts/deploy.sh` が
   Worker の secret として注入する (`--secrets-file`)。値は environment
   `cloudflare-production` の secret `CLOUD_RUN_URL` (§7)。Cloudflare 側でも
-  暗号化 binding になり、dashboard や Wrangler から値は表示されない。
-  ただし同じ URL は次項の binding の `target_url` にも入り、こちらは secret では
-  ない設定値である (wrangler は deploy のログにそのまま出す)。Cloudflare 側での
+  暗号化 binding になり、dashboard や CLI から値は表示されない。
+  ただし同じ URL は次項の binding の `targetUrl` にも入り、こちらは secret では
+  ない設定値である (cf は deploy のログにそのまま出す)。Cloudflare 側での
   秘匿は `ORIGIN` という変数にしか及ばないので、URL は Cloudflare のアカウントで
   Worker の設定を読める者には見えるものとして扱う。
   形式は `worker/src/origin.js` が
@@ -852,13 +856,13 @@ Cache Rules) の条件は、ビルダーを使わず **Edit expression** に式�
   落ちる
 - オリジンへの `fetch()` は federated_credentials binding (`env.CLOUD_RUN`) を
   通す。binding が ID トークンを付けるので、Worker のコードも設定も資格情報を
-  持たない (下の「Cloud Run の IAM 認証」)。binding の宣言は wrangler.jsonc に
-  置かず、`scripts/deploy.sh` がデプロイのたびに `scripts/render-config.mjs` で
-  足した設定を書き出して wrangler へ渡す。binding の値が §7 の分類で secret に
-  当たり、wrangler の設定ファイルは環境変数を展開しないためである。binding の
+  持たない (下の「Cloud Run の IAM 認証」)。binding は cloudflare.config.ts が
+  宣言する。その値 (`ORIGIN` と同じ URL、Workload Identity の provider、呼び出し用
+  SA) は §7 の分類で secret に当たるのでリポジトリには書かず、設定が評価される
+  たびに環境変数から読む (形式は `scripts/deploy-env.mjs` が検証する)。binding の
   無い Worker は素の `fetch()` へフォールバックせず、全リクエストを 502 にする
 - origin 側の障害や設定ミスは 502 にして、`cf-ray`・パス・例外の種類を
-  構造化ログに出す。ログは Workers Logs で見る (wrangler.jsonc の `observability`。
+  構造化ログに出す。ログは Workers Logs で見る (cloudflare.config.ts の `observability`。
   正常なリクエスト 1 件ごとのログは保存件数を消費するだけなので切ってある)
 
 `CLOUD_RUN_URL` に入れる値:
@@ -868,8 +872,9 @@ gcloud run services describe perldoc-jp \
   --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)'
 ```
 
-手元からデプロイする場合の手順。wrangler は `worker/package.json` の
-exact な devDependency で、`worker/package-lock.json` が依存グラフ全体を固定する。
+手元からデプロイする場合の手順。cf と、cf がビルドに使う `@cloudflare/vite-plugin` /
+`vite` は `worker/package.json` の exact な devDependency で、
+`worker/package-lock.json` が依存グラフ全体を固定する。
 バージョンを変えるときは lockfile も一緒に更新すること。staging へも同じブロックで、
 最後を `./scripts/deploy.sh staging` に変えるだけ。
 
@@ -908,32 +913,68 @@ exact な devDependency で、`worker/package-lock.json` が依存グラフ全�
 )
 ```
 
-`scripts/deploy.sh` が wrangler の argv (絶対 `--config`・environment selector・
-検証済み `ORIGIN` の注入・Cloud Run 呼び出し用 binding を足した設定・`--offline`) を
-組み立てる。`production` は
-`wrangler.jsonc` の top-level、`staging` は named environment を指す。
-`--env` を省くと `CLOUDFLARE_ENV` で環境が選ばれてしまうため、selector は
-必ず明示している。
+`scripts/deploy.sh` が cf の argv (`--mode` の明示・検証済み `ORIGIN` を入れた
+`--secrets-file`) を組み立てる。`production` と `staging` は cloudflare.config.ts が
+受け付ける mode で、Worker の名前・Custom Domain・`NOINDEX` がこれで決まる (mode の
+間で設定は継承されず、違いはすべて cloudflare.config.ts の式に書いてある)。
+`--mode` を付けない `cf deploy` は本番を対象にする (cf 1.4.0 の `--dry-run` で確認)。
+staging のつもりで `--mode` を落とすと本番へデプロイされるので、`cf deploy` を手で
+打たず、必ずこのスクリプトを通す。Wrangler が読んでいた `CLOUDFLARE_ENV` は cf の
+mode には効かない。
 
-ここで `wrangler login` (OAuth) を使わないのは、login の既定スコープが
-d1 / pages / ssl_certs / queues など Workers Scripts を大きく超える write を
-含み、token が refresh token ごと平文の
-`~/Library/Preferences/.wrangler/config/default.toml` に永続化される
-(自動更新されるため実質無期限) ためである。上の手順が `npm ci` をトークンより
-先に行うのと同じ脅威モデル (手元の依存・マルウェアによる資格情報の奪取) に対しては、
-ディスクに残らない Workers Scripts のみのトークンのほうが安全になる。
-取り回しを優先して login を使う場合も
-`wrangler login --scopes account:read user:read workers_scripts:write` で
-絞り、作業が終わったら `wrangler logout` でセッションを破棄すること。
-なお wrangler は `CLOUDFLARE_API_TOKEN` が無いと手元の OAuth セッションで
-認証するため、過去に login したままの環境では意図しない資格情報でデプロイ
-され得る。`wrangler whoami` で状態を確認し、残っているセッションは
-logout しておく。
+cf はビルドの結果 (bundle と、binding の値を含む設定) を `worker/.cloudflare/` に
+書く。出力先は変えられない (cf 1.4.0)。`scripts/deploy.sh` は他ユーザーから
+読めないモードで書かせ、終了時に消す。使用状況の送信は `CF_SEND_TELEMETRY=false` で
+止めている。
 
-Worker の通常変数は `wrangler.jsonc` で、secret (ORIGIN) と Cloud Run 呼び出し用の
-binding は `scripts/deploy.sh` で定義する。`wrangler.jsonc` を直接
-`wrangler deploy` すると binding の無い Worker になり、全リクエストが 502 になる。dashboard で追加した通常変数は次回のデプロイで消える。secret は
+デプロイ以外で Cloudflare の API を呼ぶ cf のコマンド (デプロイの一覧、version の
+切り替え、Worker の削除、認証状態の確認) は `scripts/cf.sh` から呼ぶ。cf は cwd に
+cloudflare.config.ts があると、API を呼ぶだけのコマンドでもそれを評価する。この
+リポジトリの設定は mode と上の環境変数が無いと止まるので、`worker/` の中で cf を
+直接呼ぶと設定の評価で失敗する。`scripts/cf.sh` は、設定の無い一時ディレクトリから、
+`package.json` で固定した版の cf を呼ぶ。対象の Worker は `--worker` などで毎回
+明示する。多くのコマンドは `--dry-run` を付けると、送るはずのリクエストを表示する
+だけで何も送らない。
+
+ここで `cf auth login` (OAuth) を使わないのは、手元に資格情報を残さないためである。
+上の手順が `npm ci` をトークンより先に行うのと同じ脅威モデル (手元の依存・
+マルウェアによる資格情報の奪取) に対しては、ディスクに残らない Workers Scripts のみの
+トークンのほうが安全になる。Wrangler の `wrangler login` は、既定スコープが
+d1 / pages / ssl_certs / queues など Workers Scripts を大きく超える write を含み、
+token を refresh token ごと平文のファイルに永続化した。cf の login は、既定では
+OS のキーチェーンで暗号化して保存する (`cf auth login --help` の記述。
+キーチェーンが使えない環境では平文のファイルになる。キーチェーンを扱う npm
+パッケージは lockfile の外から追加でインストールされる実装に見える。cf 1.4.0 を
+読んだ限りで、実行はしていない)。既定のスコープの範囲と、この手順に足りる最小の
+スコープ名は確かめていない。取り回しを優先して login を使う場合は、`--scopes` で
+絞り、作業が終わったら `./scripts/cf.sh auth logout` でセッションを破棄すること。
+`CLOUDFLARE_API_TOKEN` が無いときに cf が手元の login で認証することを前提に、
+過去に login したままの環境では `./scripts/cf.sh auth whoami` で状態を確認し、残って
+いるセッションは logout しておく。cf は Wrangler の login を引き継がない
+(Cloudflare のドキュメント)。Wrangler の頃の login が残っている環境では、その
+セッションも別に破棄する。
+
+Worker の設定は binding の宣言も含めて cloudflare.config.ts で定義し、secret
+(ORIGIN) の値だけを `scripts/deploy.sh` が渡す。dashboard で追加した通常変数は
+次回のデプロイで消える。ただし、Worker が dashboard で書き換えられていて手元の設定と
+食い違うときと、Worker のコードが API から直接アップロードされていたとき、対話
+できない環境 (deploy-worker.yml) の `cf deploy` は上書きせずに失敗する (cf 1.4.0 の
+実装を読んだ限りで、起こして確かめてはいない。Wrangler は警告を出して上書きして
+いた)。そのときは食い違いの内容を確かめ、上書きしてよければ手元の端末から上の
+ブロックを実行して、cf の質問に答える。secret は
 デプロイごとに `--secrets-file` で再登録され、列挙外の既存 secret は消えない。
+
+Wrangler から cf へ移した後、本番でも staging でもまだ確かめていないこと
+(確かめたらこの一覧から外す):
+
+- §7 のトークン (Workers Scripts の Edit のみ) で `cf deploy` が通ること
+- `ORIGIN` の secret を渡さないデプロイが失敗すること (Wrangler の
+  `secrets.required` と同じ設定へ変換されることは、cf の実装で確認した)
+- staging の Custom Domain が作られ、再デプロイで保たれること。本番の Custom Domain
+  (ダッシュボードで登録) にデプロイが触れないこと
+- version の切り替えによるロールバック (「運用」の「Worker のロールバック」)
+- deploy のログに出る項目 (`Subject` など。下の「WORKER_ID の調べ方」)
+- deploy-worker.yml の Node.js 26 での動作 (手元の確認は Node.js 22)
 
 #### Cloud Run の IAM 認証
 
@@ -979,15 +1020,15 @@ Cloudflare 側が 55 分キャッシュする。GitHub Actions の WIF (§5) と
 Cloudflare 版にあたるが、pool は分ける (issuer も、信頼する主体も別)。
 
 この機能は 2026-12 時点でオープンベータである。料金は公開されていない。
-wrangler は `federated_credentials` を扱える版が要る。必要な最小の版は Cloudflare の
-ドキュメントに書かれていない。配布物を読んだ限りでは、4.172.1 はこの設定を知らず、
-4.173.1 は設定を受け付けるが、この binding だけの Worker では deploy のログに
-`Subject` (下の「WORKER_ID の調べ方」) を出さず、4.175.0 は両方に対応している。
-このリポジトリは 4.175.0 に固定している。古い版は、知らない `federated_credentials`
-を警告 (`Unexpected fields found`) だけで読み飛ばし、binding の無い Worker を exit 0
-でデプロイする (4.157.0 の dry-run で確認)。`scripts/deploy.sh` は、`node_modules` の
-wrangler が `package.json` の版と一致しないときは、何もデプロイせずに止まる
-(`npm ci` をやり直す)。wrangler 4.175.0 は Node.js 22.19 以上を要求するので、
+cf は 1.4.0 に固定している。この版は binding を cloudflare.config.ts の
+`bindings.federatedCredential` として宣言でき、`cf deploy --dry-run` が binding として
+認識する (npm test が毎回確かめる)。必要な最小の版は Cloudflare のドキュメントに
+書かれていない。Wrangler でデプロイしていた頃は、この設定を知らない古い版
+(4.157.0 の dry-run で確認) が、警告 (`Unexpected fields found`) だけで読み飛ばし、
+binding の無い Worker を exit 0 でデプロイした。同じ種類の事故を避けるため、
+`scripts/deploy.sh` と `scripts/cf.sh` は、`node_modules` の cf /
+`@cloudflare/vite-plugin` / `vite` が `package.json` の版と一致しないときは、
+何もせずに止まる (`npm ci` をやり直す)。cf 1.4.0 は Node.js 22.19 以上を要求するので、
 `package.json` の `engines` もそれに合わせている。
 
 **GCP 側の設定 (一度だけ)**。必要な API (iam / iamcredentials / sts) は §1 で
@@ -1066,13 +1107,15 @@ gcloud run services get-iam-policy perldoc-jp \
   (project は ID ではなく number。`//iam.googleapis.com/` は付けない)
 - `CLOUD_RUN_INVOKER_SA`: `perldoc-jp-invoker@<PROJECT_ID>.iam.gserviceaccount.com`
 
-形式は `worker/scripts/render-config.mjs` が検証し、合わなければ wrangler を
-呼ばずにデプロイが落ちる。wrangler は deploy のログに `target_url` と、provider の
-リソース名を含む audience を出す。GitHub のマスクは secret の完全一致にしか
+形式は `worker/scripts/deploy-env.mjs` が検証し、合わなければ cf を
+呼ばずにデプロイが落ちる。cf は deploy のログに binding の `targetUrl` を出す
+(`--dry-run` で確認)。Wrangler は、provider のリソース名を含む audience も出して
+いた。cf の実際のデプロイのログはまだ見ていないので、同じものが出る前提で扱う。
+GitHub のマスクは secret の完全一致にしか
 働かないので、3 つの値 (`CLOUD_RUN_URL` を含む) は受け取った文字列のまま設定へ
 書かれる。`CLOUD_RUN_URL` に末尾スラッシュを付けるとデプロイが落ちるのはこのため。
-同じログには Issuer (Cloudflare の account ID を含む) と `Subject` (WORKER_ID) も
-出る。この 2 つは secret として扱わない (§7)。
+Wrangler のログには Issuer (Cloudflare の account ID を含む) と `Subject` (WORKER_ID) も
+出ていた。この 2 つは secret として扱わない (§7)。
 
 **WORKER_ID の調べ方**。Worker の名前ではなく、初回デプロイで割り当てられる不変の
 ID で、名前を変えても変わらないが、Worker を削除して作り直すと変わる。
@@ -1096,8 +1139,9 @@ ID で、名前を変えても変わらないが、Worker を削除して作り�
       | jq -r '.result.id'
   )
   ```
-- binding 付きでデプロイした後は、wrangler の deploy のログにも
-  `Subject: worker:<WORKER_ID>` と出る。API で調べた値が実際のトークンの `sub` と
+- binding 付きでデプロイした後は、Wrangler の deploy のログにも
+  `Subject: worker:<WORKER_ID>` と出ていた (cf のログにも出るかは、まだ見て
+  いない)。API で調べた値が実際のトークンの `sub` と
   同じであることは、切り替えのときに確かめる (下の切り替え手順の 3)
 
 Worker を削除して作り直したときは、provider の条件と付与の両方を新しい WORKER_ID に
@@ -1130,7 +1174,7 @@ Cloud Run まで通すには、staging の WORKER_ID を通す条件と付与が
    これが無いと deploy-worker.yml はデプロイの前に落ちる (稼働中の Worker は
    そのまま残る)
 3. 本番の Worker をデプロイする (master への merge、または手元から)。新しい version は
-   外側のキャッシュが空の状態で始まり (wrangler.jsonc の `cross_version_cache`)、
+   外側のキャッシュが空の状態で始まり (cloudflare.config.ts の `crossVersionCache`)、
    binding が失敗したときに素の `fetch()` へ切り替える経路も無い。merge の場合は
    deploy.yml も動き、その purge で内側のキャッシュも空になる。binding が
    資格情報を得られなければ、Worker に届いたリクエストは 502 になる (内側の
@@ -1138,7 +1182,8 @@ Cloud Run まで通すには、staging の WORKER_ID を通す条件と付与が
    Worker を前の version へ戻す手段 (「運用」の「Worker のロールバック」) をすぐ
    実行できる状態にしてからデプロイする。具体的には、手元で `npm ci` を済ませ、
    稼働中の version の ID (binding を使わない最後の version) を
-   `wrangler deployments list` で控えておく。デプロイの直後に、キャッシュに無い
+   `./scripts/cf.sh workers deployments list --worker perldoc-jp` で控えておく。
+   デプロイの直後に、キャッシュに無い
    URL で 200 を確認する:
    ```sh
    curl -sS -o /dev/null -w '%{http_code}\n' "https://perldoc.jp/about?iam-check=$(date +%s)"
@@ -1247,7 +1292,7 @@ Cloud Run の IAM である。
 
 | 症状 | 原因 |
 |---|---|
-| 502、`CLOUD_RUN binding is not configured` | binding の無い Worker がデプロイされている。`scripts/deploy.sh` を通さずに deploy した (`wrangler.jsonc` を直接、または `federated_credentials` を知らない版の wrangler で) |
+| 502、`CLOUD_RUN binding is not configured` | binding の無い Worker が動いている。cloudflare.config.ts は binding を必ず宣言するので、binding を持たない古い version へ切り替えたか、dashboard で binding を外した |
 | 502、`gcp_identity_provider_invalid` | `CLOUD_RUN_WIF_PROVIDER` の指す provider が存在しないか、無効になっている |
 | 502、`gcp_exchange_denied` | STS がトークンの交換を断った。provider の issuer (`/federated` 付きか)、audience、attribute-condition (WORKER_ID が合っているか、Preview から呼んでいないか) のどれかが合っていない。Worker を作り直した場合や、staging の Worker から呼んだ場合もここに出る。メッセージに照合された `iss` / `aud` / `sub` が出る |
 | 502、`gcp_impersonation_denied` | その WORKER_ID に呼び出し用 SA の `roles/iam.workloadIdentityUser` が無い (付与の漏れ、付与の反映待ちの数分) |
@@ -1306,19 +1351,21 @@ gcloud logging read \
    合わせて判断する
 
 **手元の開発**。binding は Cloudflare 上でしか資格情報を得られず、ローカルの
-workerd では `fetch()` が失敗する。`wrangler dev` はオリジンに届かない。Worker の
-確認は `npm test` (binding を偽物に差し替える単体テストと、実 workerd で binding を
-スタブの Worker に差し替える統合テスト) で行う。staging の Worker も、上のとおり
+workerd では `fetch()` が失敗する。`cf dev` はオリジンに届かない。Worker の
+確認は `npm test` (binding を偽物に差し替える単体テストと、本物の cf でビルドした
+出力を実 workerd で動かし、binding をスタブに差し替える統合テスト) で行う。
+staging の Worker も、上のとおり
 オリジンには届かない。
 
 #### DNS
 
 - `perldoc.jp` (apex) は Worker の **Custom Domain** として登録する。DNS レコードと
   証明書は Cloudflare が自動で作る。Workers の route にプレースホルダの
-  `AAAA 100::` を置く方式は Cloudflare が非推奨としている。apex は wrangler.jsonc の
-  routes には書かずダッシュボードで登録する。`wrangler deploy` が DNS の切り替えを
-  伴うと事故になるため (staging は壊れても影響がないので `env.staging` の routes で
-  宣言的に作っている)
+  `AAAA 100::` を置く方式は Cloudflare が非推奨としている。apex は cloudflare.config.ts の
+  `domains` には書かずダッシュボードで登録する。デプロイが DNS の切り替えを
+  伴うと事故になるため (staging は壊れても影響がないので staging の `domains` で
+  宣言的に作っている)。`domains` が無いとき、cf は Custom Domain の API を呼ばず、
+  登録済みのものに触れない (cf 1.4.0 の実装を読んだ限り)
 - `www.perldoc.jp` と `new.perldoc.jp` は **proxied (オレンジ雲)** にする。
   リクエストは下の Redirect Rule がエッジで終端するのでオリジンには届かず、
   レコードの値 (A / CNAME いずれでも) は使われない。グレー雲だと Cloudflare の
@@ -1348,7 +1395,7 @@ Redirect Rules だけで処理される。
 (worker/src/index.js の `WORKERS_CACHE_TTL` / `ORIGIN_CACHE_TTL`):
 
 - **外側: Workers Cache** (<https://developers.cloudflare.com/workers/cache/>)。
-  wrangler.jsonc の `cache.enabled` で有効化する、Worker の手前のキャッシュ層。
+  cloudflare.config.ts の `cache.enabled` で有効化する、Worker の手前のキャッシュ層。
   HIT では Worker 自体が起動しない。保持の可否と TTL は Worker が全レスポンスへ
   明示する `Cloudflare-CDN-Cache-Control` ヘッダーで制御し、GET/HEAD の 200 は
   `max-age=3600`、それ以外は `no-store` を付ける。**無指定はオプトアウトに
@@ -1383,7 +1430,7 @@ Redirect Rules だけで処理される。
 ゾーンの Cache Rules / Page Rules / cache level 設定がそもそも一切適用されず、
 内側の `cf` 設定も Cache Rules や Page Rules より優先される (内側の優先は
 compatibility date が `request_cf_overrides_cache_rules` の既定有効日
-2025-04-02 以降であることが前提。wrangler.jsonc は 2026-07-25)。
+2025-04-02 以降であることが前提。cloudflare.config.ts は 2026-07-25)。
 
 TTL を決める場所:
 
@@ -1507,7 +1554,7 @@ purge ジョブは次のように動く。
 
 デプロイ後の `cf-cache-status` は外側 (Workers Cache) の状態を返す
 (HIT / MISS / BYPASS / DYNAMIC など。HIT では Worker が起動していない)。
-`DYNAMIC` のままのときに疑う順は (1) wrangler.jsonc の `cache.enabled` が
+`DYNAMIC` のままのときに疑う順は (1) cloudflare.config.ts の `cache.enabled` が
 デプロイに入っていない (2) Worker が `Cloudflare-CDN-Cache-Control` を
 付けていない (デプロイ漏れ)。Workers Cache は zoneless なので、Development
 Mode を含むゾーン設定は外側の説明にならない。内側の層を調べるとき
@@ -1541,7 +1588,7 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
 1. Cloud Run にデプロイしておく (§8)
 2. staging の Worker をデプロイする。「手元からデプロイする場合」の bash
    ブロックを、最後だけ `./scripts/deploy.sh staging` に変えて実行する。
-   `wrangler.jsonc` の `env.staging` が `staging.perldoc.jp` を Custom Domain
+   `cloudflare.config.ts` の staging の設定が `staging.perldoc.jp` を Custom Domain
    として作り、`NOINDEX` も設定ファイル側で与える (Worker が
    `X-Robots-Tag: noindex, nofollow` を足し、本番と重複した内容が検索結果に
    出るのを防ぐ)。Cloud Run の IAM 認証の provider は本番の Worker しか通さない
@@ -1675,7 +1722,7 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
    症状から切り分ける:
    - `/chomp` の `Location` に run.app が出る → Worker が `X-Forwarded-Host` を
      付けていない
-   - 200 が `DYNAMIC` のまま → wrangler.jsonc の `cache.enabled` か
+   - 200 が `DYNAMIC` のまま → cloudflare.config.ts の `cache.enabled` か
      `Cloudflare-CDN-Cache-Control` がデプロイに入っていない (Development
      Mode は zoneless な外側には影響しない) / (内側の層は) Development Mode が
      ON・Worker の `cf` 設定の漏れ・compatibility date
@@ -1684,12 +1731,16 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
      古い (Worker や Cloudflare の設定ではない)
 4. 検証が済んだら片付ける (残すと staging.perldoc.jp という公開入口と Workers の
    枠を無駄に使う)。削除も Cloudflare の認証情報と worker ディレクトリを要する
-   ため、デプロイと同じ形の bash subshell で自己完結させる。削除後、Custom
-   Domain が Cloudflare 側に残っていたら合わせて外す:
+   ため、デプロイと同じ形の bash subshell で自己完結させる。Worker は名前で
+   指定する (`perldoc-jp-staging`。本番の `perldoc-jp` と取り違えない)。端末では
+   確認の質問が出る。削除後、Custom Domain が Cloudflare 側に残っていたら
+   合わせて外す。このコマンドは、cf ではまだ実行していない (引数は cf 1.4.0 の
+   `--dry-run` で確かめた):
    ```bash
    (
      set -euo pipefail
      cd worker
+     npm ci   # トークンを読み込む前に入れる
 
      export CLOUDFLARE_ACCOUNT_ID=...
 
@@ -1698,9 +1749,7 @@ Custom Domain にすれば、ゾーン設定 (URL 正規化・Redirect Rules・S
      printf '\n' >&2
      export CLOUDFLARE_API_TOKEN
 
-     export WRANGLER_SEND_METRICS=false
-     npm exec --offline --no -- wrangler delete \
-       --config "$PWD/wrangler.jsonc" --env staging
+     ./scripts/cf.sh workers delete perldoc-jp-staging
    )
    ```
    staging の WORKER_ID を通す設定 (条件や `roles/iam.workloadIdentityUser` の付与) を
@@ -1774,10 +1823,10 @@ run.app を直接呼べる。この手順どおりに作った状態では次の
 
 #### workers.dev と Preview URLs
 
-`workers_dev` と `preview_urls` は既定で有効なため、明示しないと本番 Worker は
+`workersDev` と `previewUrls` は既定で有効なため、明示しないと本番 Worker は
 `perldoc-jp.<subdomain>.workers.dev` と、version ごとの公開 Preview URL という
 入口も持つ。どちらも perldoc.jp ゾーンの Cache / Redirect / Rate Limiting を
-通らないため、wrangler.jsonc のトップレベルで両方を false にして、公開入口を
+通らないため、cloudflare.config.ts で (mode によらず) 両方を false にして、公開入口を
 Custom Domain (perldoc.jp / staging.perldoc.jp) だけにしている。
 
 #### Workers の枠と、Worker を挟まない構成
@@ -2097,19 +2146,23 @@ docs.json を毎回 `?time=<ミリ秒>` 付きで取る。この URL は毎回�
   binding を持たない version へ戻すなら、Cloud Run が公開されている (`allUsers` に
   `run.invoker` があるか、Invoker IAM チェックが無効) 必要がある (§10 の
   「Cloud Run の IAM 認証」の「戻し方」)。
-  - **`wrangler rollback`**: Cloudflare 側の操作だけで、指定した version を 100% の
-    トラフィックで有効にし直す。version はコードと binding を含むので
+  - **version の切り替え** (`cf workers deployments create`。Wrangler の
+    `wrangler rollback` に当たる): Cloudflare 側の操作だけで、指定した version を
+    100% のトラフィックで有効にし直す。version はコードと binding を含むので
     (<https://developers.cloudflare.com/workers/configuration/versions-and-deployments/>)、
-    どちらもその version のものに戻る。戻し先の version の ID は必ず明示する。
-    省くと現在の 1 つ前のデプロイが選ばれるが、それが戻したい version とは限らない
+    どちらもその version のものに戻る。戻し先の version の ID は必ず明示する
     (同じ変更を含む再デプロイが間に挟まっていると、1 つ前へ戻しても直らない)。
     ID は、下のブロックの最後のコマンド (`VERSION_ID=...` から後) を
-    `npm exec --offline --no -- wrangler deployments list --config "$PWD/wrangler.jsonc" --name perldoc-jp`
-    に置き換えて調べる (直近 10 件のデプロイが、version の ID と一緒に表示される)。
-    rollback では確認の質問が出るので、表示された version を見てから進める。
-    戻し先のデプロイより後に secret が変わっていると、追加の確認を求められる。
-    このコマンドは、このリポジトリではまだ実行していない (引数と確認の挙動は
-    wrangler 4.175.0 の実装を読んで確かめた)。トークンの扱いは §10 のデプロイ手順と
+    `./scripts/cf.sh workers deployments list --worker perldoc-jp`
+    に置き換えて調べる (直近のデプロイが、version の ID と一緒に JSON で表示される。
+    先頭が今のデプロイ)。
+    このコマンドは API をそのまま呼ぶので、`wrangler rollback` と違って確認の質問が
+    出ない。先に `--dry-run` を付けて、送るリクエスト (Worker の名前と version) を
+    読んでから実行する。戻し先のデプロイより後に secret が変わっていると、API が
+    切り替えを断ることがある。secret (`ORIGIN`) が戻し先でも正しいことを確かめた
+    うえで `--bypass-deployment-checks` を足す。
+    このコマンドは、このリポジトリではまだ実行していない (引数と、送るリクエストの
+    形は cf 1.4.0 の `--dry-run` で確かめた)。トークンの扱いは §10 のデプロイ手順と
     同じ:
     ```bash
     (
@@ -2124,11 +2177,10 @@ docs.json を毎回 `?time=<ミリ秒>` 付きで取る。この URL は毎回�
       printf '\n' >&2
       export CLOUDFLARE_API_TOKEN
 
-      export WRANGLER_SEND_METRICS=false
       VERSION_ID=...   # 戻し先の version
-      npm exec --offline --no -- wrangler rollback "$VERSION_ID" \
-        --config "$PWD/wrangler.jsonc" --name perldoc-jp \
-        --message '<戻す理由>'
+      ./scripts/cf.sh workers deployments create --worker perldoc-jp \
+        --strategy percentage \
+        --versions "[{\"version_id\":\"$VERSION_ID\",\"percentage\":100}]"
     )
     ```
   - **手元から前のコミットをデプロイする**: 戻したいコミットを checkout し、§10 の
@@ -2137,7 +2189,7 @@ docs.json を毎回 `?time=<ミリ秒>` 付きで取る。この URL は毎回�
   - **master で revert する**: 原因のコミットを revert して push すると、
     deploy-worker.yml がテストを通したうえで前のコードをデプロイし直す
 
-  `wrangler rollback` と手元からのデプロイは master を変えない。そのままにすると、
+  version の切り替えと手元からのデプロイは master を変えない。そのままにすると、
   次に `worker/` を変える push で
   deploy-worker.yml が master のコードをデプロイし直し、戻したはずの変更がまた
   本番に入る。戻した後は、原因を直すか revert するまで `worker/` への merge を止める。

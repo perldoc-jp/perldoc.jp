@@ -46,7 +46,7 @@ worker-test) を通るので、動かない更新はマージ前に落ちる。
 
 | 対象 | manager | 備考 |
 |---|---|---|
-| `worker/package.json` (+ lock file) | `npm` | msw / wrangler。lock file も Renovate が更新する |
+| `worker/package.json` (+ lock file) | `npm` | cf / @cloudflare/vite-plugin / vite (ビルドとデプロイ) と miniflare / msw (テスト)。lock file も Renovate が更新する。worker-test が本物の cf でビルドと `deploy.sh --dry-run` を通すので、組み合わせが崩れる更新は PR の段階で落ちる |
 | `.github/workflows/*.yml` の `uses:` | `github-actions` | タグを書き換え、同じ PR で `actions.lock` も更新する (後述の「GitHub Actions (actions.lock)」) |
 | `.github/workflows/*.yml` の `node-version:` | `github-actions` | test.yml と deploy-worker.yml が同じ版なので 1 PR にまとまる |
 | `Dockerfile` の `FROM perl:...` | `dockerfile` | base と runtime の 2 箇所を必ず同じ PR で動かす |

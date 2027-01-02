@@ -1,18 +1,18 @@
 #!/bin/bash
-# Worker のデプロイ。デプロイ先モードだけを受け取り、wrangler の argv は
+# Worker のデプロイ。デプロイ先モードだけを受け取り、Cloudflare CLI (cf) の argv は
 # このスクリプトが組み立てる。
 #
-#   deploy.sh production                     本番 (wrangler.jsonc の top-level)
-#   deploy.sh staging                        staging (named environment)
-#   deploy.sh production --dry-run <outdir>  受け入れ検査
-#   deploy.sh staging    --dry-run <outdir>  同上
+#   deploy.sh production            本番
+#   deploy.sh staging               staging
+#   deploy.sh production --dry-run  受け入れ検査 (ビルドと検査だけで、アップロードしない)
+#   deploy.sh staging    --dry-run  同上
 #
 # 手順が workflow と手元 (docs/cloud-run.md) に分かれていると、ORIGIN の
 # 渡し忘れのような差が無症状で通る。--dry-run を残すのは、受け入れ検査が
 # 使う argv と本番が使う argv を同じ 1 本の生成器から出すため。
 set -Eeuo pipefail
 
-# 呼び出し元の cwd に npm exec / package.json / wrangler.jsonc の探索を
+# 呼び出し元の cwd に cf / package.json / cloudflare.config.ts の探索を
 # 左右させない
 worker_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$worker_dir"
@@ -22,105 +22,96 @@ die() {
     exit 1
 }
 
-[ "$#" -ge 1 ] || die 'usage: deploy.sh production|staging [--dry-run <outdir>]'
+[ "$#" -ge 1 ] || die 'usage: deploy.sh production|staging [--dry-run]'
 
 mode=$1
 shift
 
-# production は Cloudflare の一般名称ではなく、このリポジトリで
-# wrangler.jsonc の top-level environment を指す名前。
-#
-# selector は必ず明示する。CLOUDFLARE_ENV があると --env 無しの deploy は
-# その環境を選ぶ (実測: CLOUDFLARE_ENV=staging で staging の NOINDEX が付く)。
-# --env= を明示すると ambient に勝って top-level になる。
-# wrangler.jsonc に environment を足すときはここも同時に触ること
+# mode は cloudflare.config.ts がデプロイ先を選ぶ名前で、cf の --mode にそのまま
+# 渡す。必ず明示する (--mode の無い cf deploy を、このスクリプトは作らない)。
+# cloudflare.config.ts も同じ 2 つ以外を拒否するので、mode を足すときは両方を
+# 同時に触ること。Wrangler が読んでいた CLOUDFLARE_ENV は cf の mode には
+# 効かない (cf 1.4.0 で確認)
 case "$mode" in
-    production) env_selector='--env=' ;;
-    staging)    env_selector='--env=staging' ;;
+    production|staging) ;;
     *) die "mode must be 'production' or 'staging' (got: $mode)" ;;
 esac
 
 dry_run_args=()
 if [ "$#" -gt 0 ]; then
     [ "$1" = '--dry-run' ] || die "unexpected argument: $1"
-    [ "$#" -eq 2 ] || die '--dry-run requires exactly one <outdir>'
-    outdir=$2
-
-    # このスクリプトは worker root へ cd するので、相対 path を許すと
-    # '.' がリポジトリの中へ書き込む。wrangler は outdir を再帰的に作って
-    # README.md と bundle を書くので、既存ディレクトリも上書きできる
-    case "$outdir" in
-        /*) ;;
-        *) die "<outdir> must be an absolute path (got: $outdir)" ;;
-    esac
-    # -e だけでは dangling symlink を見逃す
-    [ ! -e "$outdir" ] && [ ! -L "$outdir" ] \
-        || die "<outdir> must not exist yet (got: $outdir)"
-
-    dry_run_args=(--dry-run --outdir "$outdir")
+    [ "$#" -eq 1 ] || die '--dry-run takes no argument'
+    dry_run_args=(--dry-run)
 fi
 
-# node_modules の wrangler が package.json で固定した版であることを確かめる。
-# 下の npm exec は入っている版をそのまま使う。古い版が残っていると、
-# federated_credentials を警告だけで設定から落とし、binding の無い (= 全
-# リクエストが 502 になる) Worker を終了コード 0 でデプロイする
-node "$worker_dir/scripts/assert-wrangler.mjs" || die 'wrangler did not match package.json'
+# node_modules の cf / @cloudflare/vite-plugin / vite が package.json で固定した
+# 版であることを確かめる。下の呼び出しは入っている版をそのまま使うので、
+# 古い版が残っていると、レビューしていない版が本番の bundle と設定を作る
+node "$worker_dir/scripts/assert-tools.mjs" || die 'the installed tools did not match package.json'
+cf=$worker_dir/node_modules/.bin/cf
 
 # 設定ミスの ORIGIN でデプロイすると、その後の全リクエストが 502 になるまで
-# 気づけない。Worker 本体と同じ検証をここでも通し、失敗したら wrangler を
-# 絶対に呼ばない
+# 気づけない。Worker 本体と同じ検証をここでも通し、失敗したら cf を絶対に
+# 呼ばない。
+#
+# GCP_WORKLOAD_IDENTITY_PROVIDER と GCP_INVOKER_SERVICE_ACCOUNT は、Worker が
+# origin を呼ぶ federated credential binding の値 (docs/cloud-run.md §10 の
+# 「Cloud Run の IAM 認証」)。どちらも project number / ID を含むため §7 の分類で
+# secret として受け取る。3 つとも cloudflare.config.ts が環境変数から読むので、
+# ここでは形式を確かめるだけで、ファイルへは書かない (同じ検証を
+# cloudflare.config.ts も通す)
 : "${ORIGIN:?ORIGIN is required}"
-node "$worker_dir/scripts/assert-origin.mjs" || die 'ORIGIN did not pass validation'
-
-# Cloud Run は IAM 認証付きで動かす (docs/cloud-run.md §10 の「Cloud Run の
-# IAM 認証」)。Worker が origin を呼ぶ federated_credentials binding の値で、
-# どちらも project number / ID を含むため §7 の分類で secret として受け取る
 : "${GCP_WORKLOAD_IDENTITY_PROVIDER:?GCP_WORKLOAD_IDENTITY_PROVIDER is required}"
 : "${GCP_INVOKER_SERVICE_ACCOUNT:?GCP_INVOKER_SERVICE_ACCOUNT is required}"
+node "$worker_dir/scripts/deploy-env.mjs" || die 'the deploy environment did not pass validation'
 
-# 値を含む一時ファイル (secrets file と、binding を足した設定) は 0700 の
-# 一時ディレクトリにまとめ、EXIT trap でディレクトリごと消す (SIGKILL など
-# trap が走らない終了では残り得るため、$TMPDIR 直下の一時名にとどめる)。
-# wrangler は設定ファイルの隣に .wrangler/ を作るので、それも一緒に消える
+# ここから先で作るファイルは、どれも上の値を含む。他ユーザーから読めない
+# モードで作らせる (cf が書く Build Output にも効く)
+umask 077
+
+# cf はビルドの結果 (Build Output。bundle と、上の値を含む設定) を必ず
+# <cwd>/.cloudflare に書く。出力先は変えられない (cf 1.4.0)。前回の残りを
+# 混ぜないように始めに消し、値をディスクに残さないように終わりにも消す。
+# .cloudflare は .gitignore 済みの生成物で、手で置くファイルは無い。
+# secrets file は 0700 の一時ディレクトリに置き、同じ EXIT trap でディレクトリ
+# ごと消す (SIGKILL など trap が走らない終了では残り得るため、$TMPDIR 直下の
+# 一時名にとどめる)
+rm -rf "$worker_dir/.cloudflare"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/perldoc-jp-worker-deploy.XXXXXX")
 chmod 700 "$work_dir"
-trap 'rm -rf "$work_dir"' EXIT
+trap 'rm -rf "$work_dir" "$worker_dir/.cloudflare"' EXIT
 
-# ORIGIN は平文の --var ではなく Worker の secret として渡す
+# ORIGIN は平文の text binding ではなく Worker の secret として渡す
 # (docs/cloud-run.md §7 の分類。dashboard の平文 Variable に値を出さない)。
-# ただし同じ URL は、下で足す binding の target_url にも入る。そちらは secret に
-# ならない設定値で、wrangler が deploy のログにも出す (CI では GitHub のマスクが
-# 隠す)。Cloudflare 側での秘匿は ORIGIN という変数にしか及ばない。
-# --secrets-file は dry-run とも併用でき、offline で動く
-secrets_file=$work_dir/secrets
-(umask 077 && printf 'ORIGIN=%s\n' "$ORIGIN" > "$secrets_file")
-
-# wrangler の設定ファイルは環境変数を展開しないので、binding はリポジトリの
-# wrangler.jsonc には書かず、デプロイのたびに足した設定を書き出して使う。
-# 値の形式の検証もこの生成器が行い、失敗したら wrangler を呼ばない
-config_file=$work_dir/wrangler.json
-node "$worker_dir/scripts/render-config.mjs" "$config_file" \
-    || die 'the deploy config could not be rendered'
+# ただし同じ URL は binding の targetUrl にも入る。そちらは secret にならない
+# 設定値で、Cloudflare 側での秘匿は ORIGIN という変数にしか及ばない。
+# secrets file は JSON で書く。dotenv 形式だと cf が値の中の $VAR を環境変数で
+# 展開するので、値をそのまま渡せる JSON にする。--secrets-file は dry-run とも
+# 併用できる
+secrets_file=$work_dir/secrets.json
+node -e 'process.stdout.write(JSON.stringify({ ORIGIN: process.env.ORIGIN }))' > "$secrets_file"
 
 # 使用状況の送信を止める。子プロセスへ渡すので export する
-export WRANGLER_SEND_METRICS=false
+export CF_SEND_TELEMETRY=false
+export DO_NOT_TRACK=1
 
-# --config を絶対 path で常に渡す。.wrangler/deploy/config.json による設定
-# リダイレクトは .gitignore で .wrangler 全体が無視されるため clean tree でも
-# 残りうる。
+# cf は node_modules/.bin の実体を絶対 path で呼ぶ。npm exec / npx を挟まない
+# ので、この step がレジストリに触れる (= 追加のインストールが走る) ことは無い。
+# exec しないのは EXIT trap で一時ファイルを消すため (exec するとこのシェルが
+# 消えて trap が走らない)。
 #
-# --secrets-file を落とした本番デプロイは wrangler.jsonc の secrets.required に
-# より失敗する (dry-run では検査されない)。
+# --secrets-file を落とした本番デプロイは、cloudflare.config.ts が ORIGIN を
+# secret として宣言しているので失敗する想定である (dry-run では検査されない)。
 #
-# npm exec 経由で呼ぶのは、直叩きでは node_modules/.bin が PATH に入らないため。
-# --offline はこの step がレジストリに触れない (= 追加のインストールが
-# 走らない) ことを保証する。exec しないのは EXIT trap で一時ディレクトリを
-# 消すため (exec するとこのシェルが消えて trap が走らない)
+# 対話できない環境 (CI) の cf deploy は、Worker がダッシュボードや API から
+# 直接書き換えられていて手元の設定と食い違うとき、上書きせずに止まる
+# (cf 1.4.0 の実装を読んで確認。--force は渡さない)。そのときは食い違いを
+# 確かめたうえで、手元の端末からこのスクリプトを実行して質問に答える。
+#
 # dry_run_args の展開は ${arr[@]+...} の形にする。macOS の /bin/bash (3.2) は
 # set -u で空配列の "${arr[@]}" を unbound variable と誤検知し、非 dry-run の
 # デプロイがここで止まる (bash 4.4 で修正された挙動)
-npm exec --offline --no -- wrangler deploy \
-    --config "$config_file" \
-    "$env_selector" \
+"$cf" deploy \
+    --mode "$mode" \
     --secrets-file "$secrets_file" \
     ${dry_run_args[@]+"${dry_run_args[@]}"}

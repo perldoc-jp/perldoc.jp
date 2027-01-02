@@ -20,6 +20,7 @@ xtc/
 functions.txt
 /worker/.dev.vars*
 /worker/.env*
+/worker/.cloudflare/
 /worker/.wrangler/
 /worker/node_modules/
 gha-creds-*.json
