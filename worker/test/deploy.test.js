@@ -64,6 +64,7 @@ appendFileSync(join(root, 'calls.jsonl'), JSON.stringify({
   argv,
   telemetry: process.env.CF_SEND_TELEMETRY ?? null,
   doNotTrack: process.env.DO_NOT_TRACK ?? null,
+  cfFetch: process.env.CLOUDFLARE_CF_FETCH_ENABLED ?? null,
   umask: process.umask(),
   staleOutput: existsSync(join(root, '.cloudflare', 'stale')),
   secretsFile: read('--secrets-file'),
@@ -146,13 +147,15 @@ describe('deploy.sh の argv', () => {
       const { dir, status, calls, stderr } = deploy([mode]);
       assert.equal(status, 0, stderr);
       assert.equal(calls.length, 1);
-      const { cwd, argv, telemetry, doNotTrack, umask, secretsFile } = calls[0];
+      const { cwd, argv, telemetry, doNotTrack, cfFetch, umask, secretsFile } = calls[0];
 
       // 呼び出し元の cwd から独立して worker root にいる (cf は cwd の
       // cloudflare.config.ts を読み、cwd の .cloudflare へ出力する)
       assert.equal(cwd, dir);
       assert.equal(telemetry, 'false', 'CF_SEND_TELEMETRY が子プロセスへ届く');
       assert.equal(doNotTrack, '1', 'DO_NOT_TRACK が子プロセスへ届く');
+      // ビルドが workers.cloudflare.com へ cf.json を取りに行かない
+      assert.equal(cfFetch, 'false', 'CLOUDFLARE_CF_FETCH_ENABLED が子プロセスへ届く');
 
       // argv はこれで全部。mode は必ず明示し、dry-run 形式でなければ
       // --dry-run は付かない。上書きを強制する --force も付けない

@@ -927,6 +927,21 @@ cf はビルドの結果 (bundle と、binding の値を含む設定) を `worke
 読めないモードで書かせ、終了時に消す。使用状況の送信は `CF_SEND_TELEMETRY=false` で
 止めている。
 
+ビルド (cf が起動する `vite build`) は Miniflare を立ち上げ、Miniflare は既定で
+`https://workers.cloudflare.com/cf.json` を取得しに行く。開発サーバーで `request.cf` に
+入れる見本 (取得元の IP アドレスから引いた地域や AS 番号) で、本文の無い GET を
+送るだけだが、ビルドの出力には使われない。`scripts/deploy.sh` は
+`CLOUDFLARE_CF_FETCH_ENABLED=false` でこの取得を止めている (Wrangler のデプロイには
+無かった接続で、Wrangler ではテストの Miniflare だけが同じ取得をしていた)。ビルド、
+`--dry-run`、テストの Miniflare が外部のホスト名を引かないことは、
+`test/integration.test.js` が毎回確かめる。認証情報を使う本物のデプロイが
+Cloudflare の API のほかに接続しないことは、この方法では確かめられない。
+
+cf は、端末から対話的に使ったときに限り、1 日に 1 回まで
+`https://registry.npmjs.org/cf/latest` へ新しい版を問い合わせる (別プロセスで行う)。
+CI と、stderr が端末でない実行では問い合わせない (cf 1.4.0 のソースで確認)。
+Wrangler は CI のデプロイでも同じレジストリへ `wrangler` の版を問い合わせていた。
+
 デプロイ以外で Cloudflare の API を呼ぶ cf のコマンド (デプロイの一覧、version の
 切り替え、Worker の削除、認証状態の確認) は `scripts/cf.sh` から呼ぶ。cf は cwd に
 cloudflare.config.ts があると、API を呼ぶだけのコマンドでもそれを評価する。この

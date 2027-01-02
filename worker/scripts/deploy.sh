@@ -95,6 +95,13 @@ node -e 'process.stdout.write(JSON.stringify({ ORIGIN: process.env.ORIGIN }))' >
 export CF_SEND_TELEMETRY=false
 export DO_NOT_TRACK=1
 
+# ビルド (cf が起動する vite build) は Miniflare を立ち上げ、Miniflare は既定で
+# https://workers.cloudflare.com/cf.json を取得しに行く。開発サーバーで request.cf に
+# 入れる見本 (取得元の IP アドレスから引いた地域や AS 番号) で、ビルドの出力には
+# 使われない。デプロイの経路からは止める (取得しない場合は Miniflare が同梱の
+# 固定値を使う)
+export CLOUDFLARE_CF_FETCH_ENABLED=false
+
 # cf は node_modules/.bin の実体を絶対 path で呼ぶ。npm exec / npx を挟まない
 # ので、この step がレジストリに触れる (= 追加のインストールが走る) ことは無い。
 # exec しないのは EXIT trap で一時ファイルを消すため (exec するとこのシェルが

@@ -16,9 +16,14 @@
 //
 // このファイルだけが worker root の .cloudflare (cf の出力先。変えられない) を
 // 使う。deploy.test.js が写しの worker root で走るのは、ここと衝突しないため。
+//
+// ビルド、dry-run、Miniflare の起動が外部へ接続しに行かないことも、ここで見る
+// (末尾の「外部への接続」)。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import dns from 'node:dns';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
@@ -40,12 +45,44 @@ const WIF_PROVIDER =
   'projects/123456789012/locations/global/workloadIdentityPools/workers/providers/cloudflare';
 const INVOKER_SA = 'perldoc-jp-invoker@stub-project.iam.gserviceaccount.com';
 
+const workDir = mkdtempSync(join(tmpdir(), 'pjp-integration-'));
+
+// Node のプロセスが名前解決を試みたホスト名を、1 行ずつファイルへ記録する。
+// このテスト自身と、ここから起動する子プロセス (cf、cf が起動する vite build、
+// deploy.sh の中の node) に読み込ませる。試みた時点で記録するので、ネットワークの
+// 無い環境でも、接続が成功する環境でも同じ結果になる。MSW が横取りした fetch は
+// 名前解決まで進まないので記録されない。workerd (Node ではない) が自分で開く
+// 接続は、ここでは見えない
+const lookupLog = join(workDir, 'lookups.jsonl');
+const lookupRecorder = join(workDir, 'record-lookups.cjs');
+writeFileSync(lookupRecorder, `
+const { appendFileSync } = require('node:fs');
+const dns = require('node:dns');
+const by = process.argv.slice(1, 4).join(' ');
+for (const target of [dns, dns.promises]) {
+  const lookup = target.lookup;
+  target.lookup = function (host, ...rest) {
+    appendFileSync(process.env.PJP_LOOKUP_LOG, JSON.stringify({ host, by }) + '\\n');
+    return lookup.call(this, host, ...rest);
+  };
+}
+`);
+process.env.PJP_LOOKUP_LOG = lookupLog;
+createRequire(import.meta.url)(lookupRecorder);
+
 // cloudflare.config.ts は 3 つの値を環境変数から読む。手元の shell に本物の値が
 // あっても、テストは stub で上書きする
 const buildEnv = (overrides = {}) => ({
   ...process.env,
   CF_SEND_TELEMETRY: 'false',
   DO_NOT_TRACK: '1',
+  // ビルドで起動する Miniflare に cf.json を取りに行かせない (scripts/deploy.sh と
+  // 同じ設定)
+  CLOUDFLARE_CF_FETCH_ENABLED: 'false',
+  // 子プロセスにも名前解決を記録させる
+  NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${JSON.stringify(lookupRecorder)}`]
+    .filter(Boolean)
+    .join(' '),
   ORIGIN,
   GCP_WORKLOAD_IDENTITY_PROVIDER: WIF_PROVIDER,
   GCP_INVOKER_SERVICE_ACCOUNT: INVOKER_SA,
@@ -55,7 +92,6 @@ const buildEnv = (overrides = {}) => ({
 const network = setupServer(
   http.get(`${ORIGIN}/*`, () => HttpResponse.text('origin body')),
 );
-const workDir = mkdtempSync(join(tmpdir(), 'pjp-integration-'));
 
 // 本物の cf を worker root で実行する。出力は cf の stdout / stderr をまとめて返す
 function cf(args, env = buildEnv()) {
@@ -113,8 +149,11 @@ function start({ dir, config }, { origin = ORIGIN, withBinding = true } = {}) {
     }
   }
   // Miniflare 5 の素のオプションは Build Output とは別の形なので、従来の形
-  // (v4) で書いて、Miniflare が用意している変換を通す
+  // (v4) で書いて、Miniflare が用意している変換を通す。cf: false は、request.cf の
+  // 見本を https://workers.cloudflare.com/cf.json へ取りに行かせない指定 (Worker は
+  // request.cf を読まない。指定しないと、起動のたびに取得を試みる)
   return new Miniflare(convertV4MiniflareOptions({
+    cf: false,
     modules: true,
     modulesRoot: join(dir, 'bundle'),
     scriptPath: join(dir, 'bundle', config.manifest.mainModule),
@@ -263,9 +302,12 @@ describe('deploy.sh の受け入れ検査 (本物の cf)', () => {
   for (const mode of ['production', 'staging']) {
     it(`${mode} --dry-run が通り、ビルドの出力を残さない`, () => {
       // cf は結果を stdout へ、経過 (binding の一覧など) を stderr へ出す
+      // CLOUDFLARE_CF_FETCH_ENABLED はここでは渡さない。deploy.sh が自分で止めて
+      // いることを、末尾の「外部への接続」が見る
+      const { CLOUDFLARE_CF_FETCH_ENABLED: _unset, ...env } = buildEnv({ CLOUDFLARE_API_TOKEN: '' });
       const result = spawnSync(join(workerDir, 'scripts', 'deploy.sh'), [mode, '--dry-run'], {
         cwd: tmpdir(),
-        env: buildEnv({ CLOUDFLARE_API_TOKEN: '' }),
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const output = `${result.stdout}${result.stderr}`;
@@ -377,5 +419,33 @@ describe('実 workerd 上の Worker', () => {
     } finally {
       await worker.dispose();
     }
+  });
+});
+
+// ここまでに走ったビルド (cf build)、deploy.sh の dry-run、Miniflare の起動が、
+// loopback 以外の名前解決を試みていないこと。cf・Vite plugin・Miniflare の更新で
+// 外部への接続が増えたら、デプロイの前にここで落ちる。認証情報を使う本物の
+// デプロイが呼ぶ Cloudflare の API は、ここでは通らない。
+// 他の describe の後に置く (node:test は同じファイルの中を書いた順に実行する)
+describe('外部への接続', () => {
+  const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1']);
+  const lookups = () =>
+    readFileSync(lookupLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+
+  it('記録は、このプロセスと子プロセスの両方で動いている', async () => {
+    const before = lookups().length;
+    await dns.promises.lookup('localhost');
+    assert.equal(lookups().length, before + 1, 'このプロセスの記録が無い');
+    const child = spawnSync(
+      process.execPath,
+      ['-e', "require('node:dns').lookup('localhost', () => {})", 'canary'],
+      { env: buildEnv() },
+    );
+    assert.equal(child.status, 0, String(child.stderr));
+    assert.ok(lookups().some(({ by }) => by === 'canary'), '子プロセスの記録が無い');
+  });
+
+  it('ビルド、dry-run、Miniflare の起動は外部のホスト名を引かない', () => {
+    assert.deepEqual(lookups().filter(({ host }) => !LOOPBACK.has(host)), []);
   });
 });
