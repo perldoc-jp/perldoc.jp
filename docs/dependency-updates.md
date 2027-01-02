@@ -39,8 +39,22 @@ worker-test) を通るので、動かない更新はマージ前に落ちる。
   `timezone: 'Asia/Tokyo'`)。期間外は既存ブランチの更新もしない
   (`updateNotScheduled: false`)
 
-まとめ方は「minor/patch は manager ごとに 1 PR、major は個別 PR」。壊れた 1 件が
-他の更新まで巻き込んで止めないようにするため。
+まとめ方は「manager ごとに 1 PR、major も同じ PR に入れる」
+(`groupName` + `separateMajorMinor: false`)。月次で出る PR は最大で
+github-actions / npm / Dockerfile の 3 本と、CPAN の 1 本になる。
+
+- **同じ manager の中では分けない**。action は `actions.lock`、npm は
+  `worker/package-lock.json` を共有するので、PR を分けると片方をマージした時点で
+  残りが衝突する。衝突した PR が rebase されるのは Renovate の次の起動 (日次)
+  なので、分けたままだと月次の更新を 1 日で取り込み切れない。特に 1 つの依存に
+  minor/patch と major の両方の更新があると、同じ行を書き換える PR が 2 本できて
+  必ず衝突する
+- **manager をまたいではまとめない**。触るファイルが重ならないので衝突せず、
+  分けておけば壊れた更新が別の manager の更新まで止めない
+- **major だけを別の PR にはできない**。`separateMajorMinor: false` では、7 日待ちを
+  満たす最新の版だけが候補になる。major を見送って同じ major 内の更新だけ取り込み
+  たいときは、`allowedVersions` で上限を設定する (後述の「運用」)。PR 本文の表の
+  Update 列が `major` の行は、マージ前に Release Notes の破壊的変更を確認する
 
 ## 何を更新するか
 
@@ -418,11 +432,21 @@ Dockerfile は元々 `perl:5.42-trixie` という可変タグを参照してい�
   上書きしなくなるので、直接直してマージしてよい
 - **特定の更新を見送りたいとき**: PR を close するだけでは足りない。
   Renovate の `recreateWhen` は既定の `auto` でも package group を再作成対象と
-  して扱うため、グループ化している npm と github-actions の minor/patch PR は
+  して扱うため、グループ化している npm と github-actions の PR は
   close しても次回以降に再作成されることがある。継続的に見送るなら
   `packageRules` に `enabled: false` / `allowedVersions` / `ignoreDeps` などで
   対象と理由を設定として残す。
   `recreateWhen: 'never'` を全体に設定するとグループの中身が変わったときにも
-  再作成されなくなるため、見送り対象は packageRules に明示する運用にしている
+  再作成されなくなるため、見送り対象は packageRules に明示する運用にしている。
+  major だけを見送る例 (同じ PR の他の更新は止まらない):
+
+  ```json5
+  {
+    description: 'wrangler 5 は <理由> のため見送る',
+    matchManagers: ['npm'],
+    matchPackageNames: ['wrangler'],
+    allowedVersions: '<5',
+  }
+  ```
 - **一時的に止めたい**: workflow を disable する
   (`gh workflow disable renovate.yml`)

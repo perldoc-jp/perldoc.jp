@@ -76,8 +76,14 @@
 
   // --- 更新のまとめ方 -------------------------------------------------------
   //
-  // minor/patch は manager ごとに 1 PR、major は個別 PR (既定) にして、壊れた
-  // 1 件が他の更新まで巻き込んで止めないようにする
+  // manager ごとに 1 PR にまとめ、major も同じ PR に入れる。同じ manager の更新は
+  // lock file (actions.lock / worker/package-lock.json) を共有するので、PR を
+  // 分けると片方をマージした時点で残りが衝突する。衝突した PR が rebase される
+  // のは Renovate の次の起動 (日次) なので、分けたままだと月次の更新を 1 日で
+  // 取り込み切れない。
+  //
+  // manager をまたぐ PR は触るファイルが重ならず衝突しないので、分けたままに
+  // して、壊れた更新が別の manager の更新まで止めないようにする
   packageRules: [
     {
       description: 'Dockerfile の perl イメージは base と runtime で同じ版に保つ',
@@ -116,9 +122,17 @@
       minimumReleaseAgeBehaviour: 'timestamp-optional',
     },
     {
+      description: 'action の更新は major も含めて 1 PR にまとめる',
+      // separateMajorMinor の既定 (true) では、1 つの action に minor/patch と
+      // major の両方の更新があると、同じ uses: 行を書き換えるブランチが 2 本
+      // できて必ず衝突する (2027-01 の #124 と #125)。false にすると、7 日待ちを
+      // 満たす最新の版だけが候補になり、major かどうかで PR が分かれない。
+      //
+      // major だけ見送りたいときは、その action に allowedVersions を設定する
+      // (docs/dependency-updates.md の「運用」)
       matchManagers: ['github-actions'],
-      matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'github-actions minor and patch',
+      groupName: 'github-actions',
+      separateMajorMinor: false,
     },
     {
       description: 'action の digest 更新は受け入れない',
@@ -134,9 +148,12 @@
       enabled: false,
     },
     {
+      description: 'worker の npm 依存も major を含めて 1 PR にまとめる',
+      // 理由は上の github-actions と同じ (こちらは worker/package-lock.json を
+      // 共有する)
       matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'worker npm minor and patch',
+      groupName: 'worker npm',
+      separateMajorMinor: false,
     },
     {
       description: 'cpanfile は Renovate に触らせない',
