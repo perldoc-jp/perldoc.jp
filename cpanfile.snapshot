@@ -316,10 +316,11 @@ DISTRIBUTIONS
       Data::MessagePack::Boolean undef
       Data::MessagePack::PP undef
     requirements:
+      Devel::PPPort 0
       ExtUtils::CBuilder 0
       Math::BigInt 1.89
       Module::Build 0.4005
-      Module::Build::XSUtil 0.19
+      Module::Build::XSUtil 0
       perl 5.008001
   DateTime-1.68
     pathname: D/DR/DROLSKY/DateTime-1.68.tar.gz
@@ -1275,7 +1276,7 @@ DISTRIBUTIONS
   MIME-Charset-1.013.1
     pathname: N/NE/NEZUMI/MIME-Charset-1.013.1.tar.gz
     provides:
-      MIME::Charset v1.13.1
+      MIME::Charset 1.013.1
     requirements:
       CPAN 0
       Encode 1.98
@@ -1448,12 +1449,15 @@ DISTRIBUTIONS
       Test::Mouse undef
       ouse undef
     requirements:
+      Devel::PPPort 0
       ExtUtils::CBuilder 0
+      ExtUtils::ParseXS 0
       Module::Build 0.4005
       Module::Build::XSUtil 0.19
       Scalar::Util 1.14
       XSLoader 0.02
       perl 5.010001
+      version 0
   Net-HTTP-6.24
     pathname: O/OA/OALDERS/Net-HTTP-6.24.tar.gz
     provides:
@@ -1831,7 +1835,7 @@ DISTRIBUTIONS
     requirements:
       DBI 1
       Module::Build 0.38
-      perl v5.8.0
+      perl 5.008000
   SQL-Maker-1.23
     pathname: T/TO/TOKUHIROM/SQL-Maker-1.23.tar.gz
     provides:
@@ -2222,20 +2226,23 @@ DISTRIBUTIONS
       Text::Xslate::Util undef
     requirements:
       Data::MessagePack 0.38
+      Devel::PPPort 0
       Encode 2.26
       ExtUtils::CBuilder 0
       Module::Build 0.4005
-      Module::Build::XSUtil 0.19
+      Module::Build::XSUtil 0
       Mouse v2.5.0
       Scalar::Util 1.14
       Storable 2.15
       parent 0.221
       perl 5.008001
+      version 0
   Tie-IxHash-1.23
     pathname: C/CH/CHORNY/Tie-IxHash-1.23.tar.gz
     provides:
       Tie::IxHash 1.23
     requirements:
+      Module::Build 0
       Test::More 0
       perl 5.005
   TimeDate-2.40

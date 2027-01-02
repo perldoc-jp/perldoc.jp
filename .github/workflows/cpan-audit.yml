@@ -54,7 +54,8 @@ jobs:
           cp cpanfile.snapshot "$WORK/"
           docker run --rm -v "$WORK:/usr/src/app" perl-app-base bash -c '
             set -e
-            cpm install -g --show-build-log-on-failure CPAN::Audit CPANSA::DB >&2
+            caravan tool install CPAN::Audit --with CPANSA::DB >&2
+            export PATH="$HOME/.local/bin:$PATH"
             cpan-audit --json --exit-zero --no-color deps . > all.json.tmp
             cpan-audit --json --exit-zero --no-color --no-corelist deps . > snapshot.json.tmp
           '

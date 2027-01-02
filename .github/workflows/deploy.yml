@@ -96,19 +96,20 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: local
-          key: perl-deps-${{ steps.perl.outputs.abi }}-trixie-${{ hashFiles('cpanfile.snapshot') }}
+          key: caravan-deps-${{ steps.perl.outputs.abi }}-trixie-${{ hashFiles('cpanfile.snapshot', 'caravan.toml') }}
 
-      # Dockerfile の base / deps ステージと同じ手順。cpm --resolver snapshot は
-      # Carton::Snapshot を require するので Carton が先に要る。
+      # Dockerfile の base / deps ステージと同じ手順。
       # perl:*-trixie は buildpack-deps 由来で gcc/g++/make と各種 dev ライブラリを
       # 持つが、Dockerfile と同じ集合を明示して XS のビルド条件を揃える
       - name: Install CPAN dependencies
         if: steps.deps.outputs.cache-hit != 'true'
+        env:
+          CARAVAN_PERL: system
         run: |
           apt-get update
           apt-get install -y --no-install-recommends wget gcc g++ make sqlite3 git
-          cpm install -g Carton
-          cpm install --resolver snapshot --no-default-resolvers --show-build-log-on-failure
+          script/install-caravan.sh
+          caravan install --frozen --local
 
       # create_data.pl が全履歴の git log を使うため、コミット履歴付き
       # (blob は checkout 分のみ) で取得する。Dockerfile の databuild と同じ

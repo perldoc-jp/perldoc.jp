@@ -1,4 +1,4 @@
-# base: ビルドツールと Carton のみ。
+# base: ビルドツールと Caravan のみ。
 # .github/workflows/update-cpanfile-snapshot.yml が --target base を使う。
 FROM perl:5.44-trixie AS base
 
@@ -16,29 +16,33 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
   apt-get update && \
   apt-get install -y --no-install-recommends wget gcc g++ make sqlite3 git
 
-# Carton は update-cpanfile-snapshot.yml の snapshot 再生成と、deps の
-# cpm --resolver snapshot (Carton::Snapshot を require する) の両方が使う
-RUN --mount=type=cache,target=/root/.perl-cpm \
-  cpm install -g Carton
+# Caravan (CPAN モジュールのインストーラ)。deps ステージでの導入のほか、
+# cpanfile.snapshot を書き換える workflow もこのステージを使う。
+# 版は script/install-caravan.sh が固定している
+COPY script/install-caravan.sh /tmp/
+RUN /tmp/install-caravan.sh
+
+# モジュールは必ずこのイメージの perl でビルドする
+ENV CARAVAN_PERL=system
 
 WORKDIR /usr/src/app
-
-COPY cpanfile cpanfile.snapshot .
 
 ENV PERL5LIB=/usr/src/app/local/lib/perl5
 ENV PATH=/usr/src/app/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 
-# deps: CPAN 依存のインストール。cpanfile が変わったときだけ再ビルドされる。
-# cpm の既定は -L local / 5 並列 / モジュールテストなし (carton install も
-# Menlo に --notest を渡すので従来と同じ)。--no-default-resolvers により
-# cpanfile.snapshot に無いモジュールは MetaCPAN 等へフォールバックせず失敗する。
-# tarball / prebuilt / build.log は cache mount 側に置かれレイヤに残らないため、
-# 失敗時の詳細は --show-build-log-on-failure で標準エラーに出す
+# deps: CPAN 依存のインストール。cpanfile か cpanfile.snapshot が変わったときだけ
+# 再ビルドされる。--frozen は cpanfile.snapshot の版だけを入れ、cpanfile を
+# 満たせなければ失敗する。アーカイブは cpanfile.snapshot.sha256 と照合する。
+# local/ には実体がコピーされるので、ビルドキャッシュを cache mount に置いても
+# レイヤに必要なものは残る。test ステージが使うので test の依存も入れる
 FROM base AS deps
 
-RUN --mount=type=cache,target=/root/.perl-cpm \
-  cpm install --resolver snapshot --no-default-resolvers --show-build-log-on-failure
+COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 caravan.toml ./
+
+RUN --mount=type=cache,target=/root/.caravan/builds \
+  --mount=type=cache,target=/root/.caravan/cache \
+  caravan install --frozen --local --with-test
 
 
 # app: docker-compose での開発用 (従来構成そのまま)

@@ -29,9 +29,9 @@ concurrency:
 permissions: {}
 
 jobs:
-  # 解決 (carton install) はここだけで行う。CPAN の配布物の Makefile.PL /
+  # 解決 (caravan update) はここだけで行う。CPAN の配布物の Makefile.PL /
   # Build.PL は任意のコードを実行できるので、このジョブには書き込み権限も
-  # 資格情報も持たせない。成果物は cpanfile.snapshot と要約だけ
+  # 資格情報も持たせない。成果物は cpanfile.snapshot・そのチェックサム・要約だけ
   resolve:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -50,30 +50,51 @@ jobs:
       - name: Build base image
         run: docker build . -t perl-app-base --target base
 
-      # 解決の途中では 7 日未満の版も一度インストールされ、その Makefile.PL 等が
-      # 動く (snapshot に残るのは 7 日以上経った版だけ)。そのコードが runner 側に
-      # 手を出せないよう、コンテナには解決に要る 3 ファイルだけを渡す。
-      # 作業ツリーごと渡すと .git/config (core.fsmonitor 等) を書き換えられ、
-      # 後続の git コマンドを通じて runner 上でコードが動く
+      # 7 日待ちは caravan.toml の cooldown が行う。7 日未満の版は選ぶ段階で除かれ、
+      # 実行されない。それでも配布物のコードは動くので、runner 側に手を出せない
+      # よう、コンテナには解決に要るファイルだけを渡す。作業ツリーごと渡すと
+      # .git/config (core.fsmonitor 等) を書き換えられ、後続の git コマンドを通じて
+      # runner 上でコードが動く
       - name: Resolve cpanfile.snapshot
         env:
           ALLOW_YOUNG: ${{ inputs.allow_young }}
           WORK: ${{ runner.temp }}/resolve
         run: |
-          # 入力はシェルに展開せず、配布物名として妥当な文字だけを通す。
-          # 空 (通常の起動) も通す。grep で判定すると、空の入力は 1 行も
-          # 渡らないため不一致になる
+          # 入力は配布物名として妥当な文字だけを通す。空 (通常の起動) も通す
           if ! [[ $ALLOW_YOUNG =~ ^[A-Za-z0-9_.\ -]*$ ]]; then
             echo "invalid allow_young: $ALLOW_YOUNG" >&2
             exit 1
           fi
+          read -ra exempt <<< "$ALLOW_YOUNG"
+          args=()
+          if [ "${#exempt[@]}" -gt 0 ]; then
+            args=(--cooldown-exempt "$(IFS=,; echo "${exempt[*]}")")
+          fi
           mkdir -p "$WORK"
-          cp cpanfile cpanfile.snapshot "$WORK/"
-          args=(--summary cpan-update-summary.md)
-          for d in $ALLOW_YOUNG; do args+=(--allow-young "$d"); done
-          docker run --rm -v "$WORK:/usr/src/app" \
-            -v "$PWD/.github/scripts/resolve-cpanfile-snapshot.pl:/opt/resolve-cpanfile-snapshot.pl:ro" \
-            perl-app-base perl /opt/resolve-cpanfile-snapshot.pl "${args[@]}"
+          cp cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 caravan.toml "$WORK/"
+          cp cpanfile.snapshot "$WORK/before.snapshot"
+          # update は、ほかの OS で要るかもしれない固定を残す。この repo は Linux
+          # でしか動かさないので、prune で落とす
+          docker run --rm -v "$WORK:/usr/src/app" perl-app-base bash -c '
+            set -e
+            caravan update "$@"
+            caravan prune "$@"
+            {
+              echo "公開から 7 日以上経過した版だけで cpanfile.snapshot を解決し直した。"
+              if [ "$#" -gt 0 ]; then echo; echo "7 日待ちを外した配布物: $2"; fi
+              echo
+              echo "\`\`\`"
+              caravan diff --no-changes before.snapshot cpanfile.snapshot
+              echo "\`\`\`"
+              echo
+              echo "見送った版など (caravan list --outdated):"
+              echo
+              echo "\`\`\`"
+              # 新しい版が残っていれば終了コード 1 になる
+              caravan list --outdated "$@" || [ $? = 1 ]
+              echo "\`\`\`"
+            } > cpan-update-summary.md
+          ' resolve "${args[@]}"
 
       # 結果はコンテナが書いたファイルなので git には渡さず、cmp で比べる
       - name: Check for changes
@@ -96,6 +117,7 @@ jobs:
           name: cpan-update
           path: |
             ${{ runner.temp }}/resolve/cpanfile.snapshot
+            ${{ runner.temp }}/resolve/cpanfile.snapshot.sha256
             ${{ runner.temp }}/resolve/cpan-update-summary.md
           retention-days: 7
           if-no-files-found: error
@@ -121,7 +143,7 @@ jobs:
           owner: perldoc-jp
           repositories: perldoc.jp
           # contents / pull-requests: ブランチの push と PR の作成・更新。
-          # workflows: このジョブが書き換えるのは cpanfile.snapshot だけだが、
+          # workflows: このジョブが書き換えるのは cpanfile.snapshot とチェックサムだけだが、
           # 前回の PR ブランチを新しい master の上に作り直して force push すると、
           # その間に master で変わった .github/workflows/ も ref の更新に含まれ、
           # workflows 権限の無い token では push が拒否される (Renovate が毎月
@@ -147,10 +169,15 @@ jobs:
         env:
           DIR: ${{ runner.temp }}/cpan-update
         run: |
-          # 期待する 2 ファイル以外が無いこと、snapshot の形式と大きさ
-          test "$(cd "$DIR" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = './cpan-update-summary.md ./cpanfile.snapshot '
+          # 期待する 3 ファイル以外が無いこと、それぞれの形式と大きさ
+          test "$(cd "$DIR" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = './cpan-update-summary.md ./cpanfile.snapshot ./cpanfile.snapshot.sha256 '
           test "$(head -1 "$DIR/cpanfile.snapshot")" = '# carton snapshot format: version 1.0'
           test "$(stat -c %s "$DIR/cpanfile.snapshot")" -lt 1048576
+          test "$(stat -c %s "$DIR/cpanfile.snapshot.sha256")" -lt 1048576
+          if grep -qvE '^[0-9a-f]{64}  [A-Z]/[A-Z0-9-]{2}/[A-Za-z0-9./_+-]+$' "$DIR/cpanfile.snapshot.sha256"; then
+            echo 'unexpected line in cpanfile.snapshot.sha256' >&2
+            exit 1
+          fi
           test "$(stat -c %s "$DIR/cpan-update-summary.md")" -lt 65536
 
       - name: Push branch and open pull request
@@ -172,8 +199,8 @@ jobs:
           fi
 
           git switch -C "$BRANCH" origin/master
-          cp "$DIR/cpanfile.snapshot" cpanfile.snapshot
-          git add cpanfile.snapshot
+          cp "$DIR/cpanfile.snapshot" "$DIR/cpanfile.snapshot.sha256" .
+          git add cpanfile.snapshot cpanfile.snapshot.sha256
           git commit -m 'cpanfile.snapshot を CPAN の最新 (公開から 7 日以上) へ更新する'
           git push --force origin "$BRANCH"
 
