@@ -38,7 +38,7 @@ jobs:
       # wrangler は Node 22.19 以上を要求する (worker/package.json の engines)。
       # runner の既定バージョンに任せると
       # 更新で足元が変わるので固定する
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26'
 
