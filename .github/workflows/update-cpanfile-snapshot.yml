@@ -36,7 +36,7 @@ jobs:
         docker run --rm -v $(pwd):/usr/src/app perl-app-image bash -c 'carton install'
         sha256sum cpanfile > cpanfile.target
 
-    - uses: stefanzweifel/git-auto-commit-action@v7.2.1
+    - uses: stefanzweifel/git-auto-commit-action@v7.3.1
       with:
         commit_user_name: GitHub Actions
         commit_user_email: noreply@github.com
