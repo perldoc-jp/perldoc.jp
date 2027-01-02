@@ -7,10 +7,10 @@ DISTRIBUTIONS
       Algorithm::Diff::_impl 1.201
     requirements:
       ExtUtils::MakeMaker 0
-  Amon2-6.18
-    pathname: T/TO/TOKUHIROM/Amon2-6.18.tar.gz
+  Amon2-6.19
+    pathname: T/TO/TOKUHIROM/Amon2-6.19.tar.gz
     provides:
-      Amon2 6.18
+      Amon2 6.19
       Amon2::Config::Simple undef
       Amon2::ContextGuard undef
       Amon2::Declare undef
@@ -24,9 +24,9 @@ DISTRIBUTIONS
       Amon2::Setup::Asset::Blueprint undef
       Amon2::Setup::Asset::XSRFTokenJS undef
       Amon2::Setup::Flavor undef
-      Amon2::Setup::Flavor::Basic 6.18
-      Amon2::Setup::Flavor::Large 6.18
-      Amon2::Setup::Flavor::Minimum 6.18
+      Amon2::Setup::Flavor::Basic 6.19
+      Amon2::Setup::Flavor::Large 6.19
+      Amon2::Setup::Flavor::Minimum 6.19
       Amon2::Setup::VC::Git undef
       Amon2::Trigger undef
       Amon2::Util undef
@@ -67,7 +67,7 @@ DISTRIBUTIONS
       URI::QueryParam 0
       mro 0
       parent 0.223
-      perl 5.014000
+      perl 5.024
   Apache-LogFormat-Compiler-0.36
     pathname: K/KA/KAZEBURO/Apache-LogFormat-Compiler-0.36.tar.gz
     provides:
@@ -167,10 +167,10 @@ DISTRIBUTIONS
       perl 5.008001
       strict 0
       warnings 0
-  Clone-0.51
-    pathname: A/AT/ATOOMIC/Clone-0.51.tar.gz
+  Clone-0.53
+    pathname: A/AT/ATOOMIC/Clone-0.53.tar.gz
     provides:
-      Clone 0.51
+      Clone 0.53
     requirements:
       ExtUtils::MakeMaker 0
   Clone-PP-1.09
@@ -199,12 +199,12 @@ DISTRIBUTIONS
       Module::Build::Tiny 0.035
       URI::Escape 0
       perl 5.008001
-  Cpanel-JSON-XS-4.83
-    pathname: R/RU/RURBAN/Cpanel-JSON-XS-4.83.tar.gz
+  Cpanel-JSON-XS-4.86
+    pathname: R/RU/RURBAN/Cpanel-JSON-XS-4.86.tar.gz
     provides:
-      Cpanel::JSON::XS 4.83
-      Cpanel::JSON::XS::Boolean 4.83
-      Cpanel::JSON::XS::Type 4.83
+      Cpanel::JSON::XS 4.86
+      Cpanel::JSON::XS::Boolean 4.86
+      Cpanel::JSON::XS::Type 4.86
     requirements:
       Carp 0
       Config 0
@@ -216,10 +216,10 @@ DISTRIBUTIONS
       overload 0
       strict 0
       warnings 0
-  Crypt-SysRandom-0.008
-    pathname: L/LE/LEONT/Crypt-SysRandom-0.008.tar.gz
+  Crypt-SysRandom-0.009
+    pathname: L/LE/LEONT/Crypt-SysRandom-0.009.tar.gz
     provides:
-      Crypt::SysRandom 0.008
+      Crypt::SysRandom 0.009
     requirements:
       Carp 0
       Exporter 0
@@ -228,14 +228,14 @@ DISTRIBUTIONS
       perl 5.006
       strict 0
       warnings 0
-  DBD-SQLite-1.78
-    pathname: I/IS/ISHIGAKI/DBD-SQLite-1.78.tar.gz
+  DBD-SQLite-1.79
+    pathname: I/IS/ISHIGAKI/DBD-SQLite-1.79.tar.gz
     provides:
-      DBD::SQLite 1.78
+      DBD::SQLite 1.79
       DBD::SQLite::Constants undef
       DBD::SQLite::GetInfo undef
-      DBD::SQLite::VirtualTable 1.78
-      DBD::SQLite::VirtualTable::Cursor 1.78
+      DBD::SQLite::VirtualTable 1.79
+      DBD::SQLite::VirtualTable::Cursor 1.79
       DBD::SQLite::VirtualTable::FileContent undef
       DBD::SQLite::VirtualTable::FileContent::Cursor undef
       DBD::SQLite::VirtualTable::PerlData undef
@@ -1081,10 +1081,10 @@ DISTRIBUTIONS
       Time::Zone 0
       perl 5.006002
       strict 0
-  HTTP-Entity-Parser-0.25
-    pathname: K/KA/KAZEBURO/HTTP-Entity-Parser-0.25.tar.gz
+  HTTP-Entity-Parser-0.26
+    pathname: K/KA/KAZEBURO/HTTP-Entity-Parser-0.26.tar.gz
     provides:
-      HTTP::Entity::Parser 0.25
+      HTTP::Entity::Parser 0.26
       HTTP::Entity::Parser::JSON undef
       HTTP::Entity::Parser::MultiPart undef
       HTTP::Entity::Parser::OctetStream undef
@@ -1188,11 +1188,11 @@ DISTRIBUTIONS
       IPC::Signal 1.00
     requirements:
       ExtUtils::MakeMaker 0
-  JSON-4.11
-    pathname: I/IS/ISHIGAKI/JSON-4.11.tar.gz
+  JSON-4.12
+    pathname: I/IS/ISHIGAKI/JSON-4.12.tar.gz
     provides:
-      JSON 4.11
-      JSON::Backend::PP 4.11
+      JSON 4.12
+      JSON::Backend::PP 4.12
     requirements:
       ExtUtils::MakeMaker 0
       Scalar::Util 1.08
@@ -1832,10 +1832,10 @@ DISTRIBUTIONS
       DBI 1
       Module::Build 0.38
       perl v5.8.0
-  SQL-Maker-1.22
-    pathname: T/TO/TOKUHIROM/SQL-Maker-1.22.tar.gz
+  SQL-Maker-1.23
+    pathname: T/TO/TOKUHIROM/SQL-Maker-1.23.tar.gz
     provides:
-      SQL::Maker 1.22
+      SQL::Maker 1.23
       SQL::Maker::Condition undef
       SQL::Maker::Plugin::InsertMulti undef
       SQL::Maker::Plugin::InsertOnDuplicate undef
@@ -1852,7 +1852,7 @@ DISTRIBUTIONS
       SQL::QueryMaker 0
       Scalar::Util 0
       parent 0
-      perl 5.008001
+      perl 5.024000
   SQL-QueryMaker-0.03
     pathname: K/KA/KAZUHO/SQL-QueryMaker-0.03.tar.gz
     provides:
@@ -2125,12 +2125,12 @@ DISTRIBUTIONS
       Test::Builder::Module 0
       Test::More 0.88
       perl 5.008_001
-  Test-TCP-2.22
-    pathname: M/MI/MIYAGAWA/Test-TCP-2.22.tar.gz
+  Test-TCP-2.24
+    pathname: T/TO/TOKUHIROM/Test-TCP-2.24.tar.gz
     provides:
-      Net::EmptyPort undef
-      Test::TCP 2.22
-      Test::TCP::CheckPort undef
+      Net::EmptyPort 2.24
+      Test::TCP 2.24
+      Test::TCP::CheckPort 2.24
     requirements:
       ExtUtils::MakeMaker 6.64
       IO::Socket::INET 0
@@ -2138,7 +2138,7 @@ DISTRIBUTIONS
       Test::More 0
       Test::SharedFork 0.29
       Time::HiRes 0
-      perl 5.008001
+      perl 5.024
   Test-WWW-Mechanize-1.60
     pathname: P/PE/PETDANCE/Test-WWW-Mechanize-1.60.tar.gz
     provides:
@@ -2238,51 +2238,51 @@ DISTRIBUTIONS
     requirements:
       Test::More 0
       perl 5.005
-  TimeDate-2.35
-    pathname: A/AT/ATOOMIC/TimeDate-2.35.tar.gz
+  TimeDate-2.40
+    pathname: A/AT/ATOOMIC/TimeDate-2.40.tar.gz
     provides:
-      Date::Format 2.35
-      Date::Format::Generic 2.35
-      Date::Language 2.35
-      Date::Language::Afar 2.35
-      Date::Language::Amharic 2.35
-      Date::Language::Arabic 2.35
-      Date::Language::Austrian 2.35
-      Date::Language::Brazilian 2.35
-      Date::Language::Bulgarian 2.35
-      Date::Language::Chinese 2.35
-      Date::Language::Chinese_GB 2.35
-      Date::Language::Czech 2.35
-      Date::Language::Danish 2.35
-      Date::Language::Dutch 2.35
-      Date::Language::English 2.35
-      Date::Language::Finnish 2.35
-      Date::Language::French 2.35
-      Date::Language::Gedeo 2.35
-      Date::Language::German 2.35
-      Date::Language::Greek 2.35
-      Date::Language::Hungarian 2.35
-      Date::Language::Icelandic 2.35
-      Date::Language::Italian 2.35
-      Date::Language::Norwegian 2.35
-      Date::Language::Occitan 2.35
-      Date::Language::Oromo 2.35
-      Date::Language::Portuguese 2.35
-      Date::Language::Romanian 2.35
-      Date::Language::Russian 2.35
-      Date::Language::Russian_cp1251 2.35
-      Date::Language::Russian_koi8r 2.35
-      Date::Language::Sidama 2.35
-      Date::Language::Somali 2.35
-      Date::Language::Spanish 2.35
-      Date::Language::Swedish 2.35
-      Date::Language::Tigrinya 2.35
-      Date::Language::TigrinyaEritrean 2.35
-      Date::Language::TigrinyaEthiopian 2.35
-      Date::Language::Turkish 2.35
-      Date::Parse 2.35
-      Time::Zone 2.35
-      TimeDate 2.35
+      Date::Format 2.40
+      Date::Format::Generic 2.40
+      Date::Language 2.40
+      Date::Language::Afar 2.40
+      Date::Language::Amharic 2.40
+      Date::Language::Arabic 2.40
+      Date::Language::Austrian 2.40
+      Date::Language::Brazilian 2.40
+      Date::Language::Bulgarian 2.40
+      Date::Language::Chinese 2.40
+      Date::Language::Chinese_GB 2.40
+      Date::Language::Czech 2.40
+      Date::Language::Danish 2.40
+      Date::Language::Dutch 2.40
+      Date::Language::English 2.40
+      Date::Language::Finnish 2.40
+      Date::Language::French 2.40
+      Date::Language::Gedeo 2.40
+      Date::Language::German 2.40
+      Date::Language::Greek 2.40
+      Date::Language::Hungarian 2.40
+      Date::Language::Icelandic 2.40
+      Date::Language::Italian 2.40
+      Date::Language::Norwegian 2.40
+      Date::Language::Occitan 2.40
+      Date::Language::Oromo 2.40
+      Date::Language::Portuguese 2.40
+      Date::Language::Romanian 2.40
+      Date::Language::Russian 2.40
+      Date::Language::Russian_cp1251 2.40
+      Date::Language::Russian_koi8r 2.40
+      Date::Language::Sidama 2.40
+      Date::Language::Somali 2.40
+      Date::Language::Spanish 2.40
+      Date::Language::Swedish 2.40
+      Date::Language::Tigrinya 2.40
+      Date::Language::TigrinyaEritrean 2.40
+      Date::Language::TigrinyaEthiopian 2.40
+      Date::Language::Turkish 2.40
+      Date::Parse 2.40
+      Time::Zone 2.40
+      TimeDate 2.40
     requirements:
       Carp 0
       ExtUtils::MakeMaker 0
@@ -2470,11 +2470,11 @@ DISTRIBUTIONS
       URI 1.10
       perl 5.008001
       strict 0
-  XML-Parser-2.59
-    pathname: T/TO/TODDR/XML-Parser-2.59.tar.gz
+  XML-Parser-2.61
+    pathname: T/TO/TODDR/XML-Parser-2.61.tar.gz
     provides:
-      XML::Parser 2.59
-      XML::Parser::Expat 2.59
+      XML::Parser 2.61
+      XML::Parser::Expat 2.61
       XML::Parser::Style::Debug undef
       XML::Parser::Style::Objects undef
       XML::Parser::Style::Stream undef
