@@ -35,24 +35,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      # wrangler は Node 22.19 以上を要求する (worker/package.json の engines)。
-      # runner の既定バージョンに任せると
+      # cf (Cloudflare CLI) は Node 22.19 以上を要求する (worker/package.json の
+      # engines)。runner の既定バージョンに任せると
       # 更新で足元が変わるので固定する
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '26'
 
-      # cloudflare/wrangler-action は使わず npm で入れて呼ぶ。ピン留めが必要な
+      # cf はデプロイ用の action を使わず npm で入れて呼ぶ。ピン留めが必要な
       # 外部 action を増やさないため。
       #
       # インストールは Cloudflare API トークンを持たない step で行う。
-      # npx --yes wrangler@<ver> の形はトップレベルしか固定できず、依存グラフの
-      # 奥 (wrangler → miniflare → sharp → detect-libc / semver) には semver
-      # range が残る。sharp は install フックでその range 越しのコードを実行する
-      # ため、トークンを env に置いたまま install すると、依存の乗っ取りが
+      # npx --yes cf@<ver> の形はトップレベルしか固定できず、依存グラフの奥
+      # (cf → miniflare → sharp / workerd など) には semver range が残る。
+      # 依存の install フックはその range 越しのコードを実行し得るため、
+      # トークンを env に置いたまま install すると、依存の乗っ取りが
       # そのままトークンの奪取になる。この workflow が外部 action を
       # actions.lock でコミットに固定しているのと同じ理由。
-      - name: Install wrangler
+      - name: Install dependencies
         working-directory: worker
         run: npm ci
 
@@ -63,21 +63,22 @@ jobs:
         working-directory: worker
         run: npm test
 
-      # デプロイの argv (絶対 --config・environment selector・ORIGIN と
-      # Cloud Run 呼び出し用 binding の注入・--offline) は worker/scripts/deploy.sh が
-      # 組み立てる。手順が workflow と
+      # デプロイの argv (--mode の明示・ORIGIN の注入) は worker/scripts/deploy.sh が
+      # 組み立て、Cloud Run 呼び出し用 binding の値は worker/cloudflare.config.ts が
+      # 環境変数から読む。手順が workflow と
       # 手元 (docs/cloud-run.md) に分かれていると、ORIGIN の渡し忘れのような差が
       # 無症状で通る
       # CLOUD_RUN_URL は §7 の分類で機密 locator (cloudflare-production の
       # environment secret)。ログに出ても GitHub が値をマスクする
       #
       # CLOUD_RUN_WIF_PROVIDER と CLOUD_RUN_INVOKER_SA は、Worker が IAM 認証付きの
-      # Cloud Run を呼ぶ federated_credentials binding の値 (docs/cloud-run.md §10 の
+      # Cloud Run を呼ぶ federated credential binding の値 (docs/cloud-run.md §10 の
       # 「Cloud Run の IAM 認証」)。資格情報ではないが project number / ID を含む
-      # ので同じ environment の secret に置く。wrangler は deploy のログに
-      # target_url と binding の audience (provider のリソース名を含む) を出す。
-      # マスクは secret の完全一致にしか働かないため、deploy.sh は 3 つとも
-      # 受け取った文字列のまま設定へ書く
+      # ので同じ environment の secret に置く。cf は deploy のログに binding の
+      # targetUrl を出す (dry-run で確認)。実際のデプロイでは、Wrangler と同じく
+      # audience (provider のリソース名を含む) も出すものとして扱う。マスクは
+      # secret の完全一致にしか働かないため、3 つとも受け取った文字列のまま
+      # 設定へ書く
       - name: Deploy
         working-directory: worker
         env:

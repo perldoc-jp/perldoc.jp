@@ -8,8 +8,8 @@ import { ORIGIN_BINDING, assertValidOrigin } from './origin.js';
 // fetch は federated_credentials binding (env.CLOUD_RUN) を通す。binding が
 // Worker の OIDC トークンを Google の ID トークンへ交換して
 // X-Serverless-Authorization に載せるので、このコードは資格情報を一切持たない
-// (docs/cloud-run.md §10 の「Cloud Run の IAM 認証」)。binding も
-// scripts/deploy.sh がデプロイのたびに設定へ足す (scripts/render-config.mjs)。
+// (docs/cloud-run.md §10 の「Cloud Run の IAM 認証」)。binding は
+// cloudflare.config.ts が宣言し、その値はデプロイのたびに環境変数から読む。
 export default {
   async fetch(request, env) {
     // origin 側の障害や設定ミスをそのまま例外にすると、利用者には Cloudflare の
@@ -189,7 +189,7 @@ async function proxy(request, env, url) {
     });
   }
 
-  // 外側の Workers Cache (wrangler.jsonc の cache.enabled。HIT ではこの
+  // 外側の Workers Cache (cloudflare.config.ts の cache.enabled。HIT ではこの
   // Worker 自体が起動しない) はレスポンスヘッダーで制御する。無指定は
   // オプトアウトにならず RFC 9111 のヒューリスティック (404 も 180 秒保持など)
   // が適用されるため、全レスポンスで明示する。保存するのは内側と同じ
