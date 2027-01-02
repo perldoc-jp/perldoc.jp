@@ -1,0 +1,9 @@
+# Caravan の設定。説明は docs/dependency-updates.md の「CPAN (cpanfile.snapshot)」を参照
+
+[install]
+# 公開から 7 日未満の版を取り込まない (Renovate の minimumReleaseAge と同じ)
+cooldown = "7d"
+
+[perl]
+# perl は Dockerfile のイメージのものだけを使う
+download = false

@@ -5,6 +5,7 @@ Dockerfile
 # 混入させない (公式 README の推奨どおり)
 gha-creds-*.json
 local/
+.caravan/
 .git/
 .git*
 .vscode/

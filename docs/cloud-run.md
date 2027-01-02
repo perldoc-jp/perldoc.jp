@@ -1928,7 +1928,7 @@ fork PR に GCP の資格情報を渡す必要も無い。
 
 キャッシュが無い状態でもビルドは通る。Actions Cache は 7 日間使われないと削除され、
 リポジトリあたり 10 GiB の上限でも古いものから削除されるため、キャッシュの存在を
-前提にはできない。`RUN --mount=type=cache` で持っている apt と cpm の中身は、
+前提にはできない。`RUN --mount=type=cache` で持っている apt と Caravan の中身は、
 そもそもこの外部キャッシュには含まれない (同一マシンでの再ビルドにだけ使われる)。
 
 キャッシュヒットは検査を飛ばさない。`prove` は Dockerfile の `test` ステージの
@@ -1958,7 +1958,7 @@ buildx はイメージを export して push するため、検査対象は常�
 `--no-cache` は使わない。確かめたいのは「キャッシュを無視したビルド」ではなく
 「読めるキャッシュが無い状態のビルド」である。gha キャッシュの import は scope ごとの
 index を引くところから始まるので、未使用の scope を指せば import は起きない。
-`RUN --mount=type=cache` が持つ apt と cpm も、新しいランナーでは空から始まる。
+`RUN --mount=type=cache` が持つ apt と Caravan も、新しいランナーでは空から始まる。
 
 この手順が確かめるのは runtime ターゲットのビルドまでで、2 つのレジストリへの push と
 digest 照合は含まない (test.yml は `load: true` でローカルに取り込むだけ)。

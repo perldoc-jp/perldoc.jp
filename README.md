@@ -53,12 +53,12 @@ make down
 make test
 ```
 
-## Carmel や Carton を利用する場合
+## Caravan を利用する場合
 
 - Requirements
   - Git
   - SQLite client
-  - Carmel or Carton
+  - [Caravan](https://caravan.cpanmin.us/)
 
 ### 下準備
 
@@ -75,7 +75,7 @@ cp ~/perldocjp.master.db ~/perldocjp.db
 #### モジュールのインストール
 
 ```sh
-carmel install
+caravan install
 ```
 
 #### 翻訳データの取得
@@ -94,10 +94,10 @@ perl script/update.pl
 
 ```sh
 # サーバーの起動
-carmel exec -- plackup -Ilib -p 5000 app.psgi
+caravan exec -- plackup -Ilib -p 5000 app.psgi
 
 # テストを回す
-carmel exec -- prove -Ilib -r -v t
+caravan exec -- prove -Ilib -r -v t
 ```
 
 ### デザインを変更する場合の環境構築

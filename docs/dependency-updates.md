@@ -299,53 +299,68 @@ renovate.yml は `actions/create-github-app-token` で installation token を作
 脆弱性も Renovate の経路では検知されない。Dependabot alerts が CPAN を対象に
 していないため、alert 自体が立たない。
 
+### Caravan
+
+CPAN のモジュールの導入と `cpanfile.snapshot` の更新は、すべて
+[Caravan](https://caravan.cpanmin.us/) で行う。Dockerfile・deploy.yml・下の
+workflow が、同じ版 (`script/install-caravan.sh` が固定) を使う。
+
+| ファイル | 役割 |
+|---|---|
+| `cpanfile` | 直接の依存と、その下限 |
+| `cpanfile.snapshot` | 実際に入る版。Carton と同じ形式 |
+| `cpanfile.snapshot.sha256` | 各アーカイブの SHA-256。Caravan が書き、導入時に照合する |
+| `caravan.toml` | 7 日待ち (`cooldown`) などの設定 |
+
+本番のイメージは `caravan install --frozen --local` で作る。`--frozen` は
+`cpanfile.snapshot` を書き換えず、そこに無いものが要るときや、アーカイブが
+`cpanfile.snapshot.sha256` と合わないときは失敗する。`local/` には実体がコピー
+されるので、実行時に Caravan は要らない。
+
+`cpanfile.snapshot` を Carton など別のツールで書き換えると、チェックサムが
+合わなくなる。必ず Caravan で更新し、2 つのファイルを一緒にコミットする。
+
+`cpanfile.snapshot` は Carton 形式のままなので、Caravan が使えなくなっても
+`cpm install --resolver snapshot` で同じ版を導入できる。
+
+#### cpanfile を変えるとき
+
+`cpanfile` を変えた PR では
+[update-cpanfile-snapshot.yml](../.github/workflows/update-cpanfile-snapshot.yml) が
+`caravan install` を実行し、`cpanfile.snapshot` とチェックサムをコミットする。
+既にある固定は動かさず、新しく選ぶ版には 7 日待ちが効く。
+
+#### Caravan の版を上げる
+
+`script/install-caravan.sh` の `version` と `sha256` を一緒に書き換える。Renovate は
+更新しない。[リリース](https://github.com/miyagawa/caravan/releases)から 7 日以上
+経った版を選び、`sha256` には `caravan-x86_64-unknown-linux-musl.tar.gz.sha256` の値を
+書く。上げた PR の test.yml で、導入から全テストまでが新しい版で走る。
+
 ### 通常の更新 (update-cpan-deps.yml)
 
-[.github/scripts/resolve-cpanfile-snapshot.pl](../.github/scripts/resolve-cpanfile-snapshot.pl)
-が、Renovate の `minimumReleaseAge` と同じ条件で `cpanfile.snapshot` を解決し直す。
+`caravan update` で `cpanfile.snapshot` を解決し直す。Renovate の
+`minimumReleaseAge` と同じ条件は、`caravan.toml` の `cooldown = "7d"` が受け持つ。
+最新版が 7 日未満なら、7 日以上経過した中で最も新しい版が選ばれる。公開日が
+分からない版は見送られる (`minimumReleaseAgeBehaviour=timestamp-required` と同じ)。
 
-1. 空の `local/` から `carton install` し、CPAN の最新で snapshot を作る
-2. 元の snapshot に無かった配布物それぞれについて、MetaCPAN で公開日を引く
-3. 公開から 7 日未満のものがあれば、7 日以上経過した中で最も新しい版を
-   `requires 'Module', 0, dist => 'AUTHOR/Dist-x.y.tar.gz'` で固定して 1 に戻る。
-   無ければその snapshot を採用する
+`caravan update` は、ほかの OS でだけ要るかもしれない固定を残す。この repo は
+Linux でしか動かさないので、続けて `caravan prune` を実行し、要らなくなった
+固定を落とす。
 
-固定は解決のためだけの一時 cpanfile に置き、`cpanfile` 自体は書き換えない。
-`cpanfile` が変わらないので `cpanfile.target` も一致したままで、
-update-cpanfile-snapshot.yml は走らない。Dockerfile の deps ステージは
-`cpm install --resolver snapshot` で snapshot の版をそのまま入れるので、
-固定した版が本番に入る。
-
-固定の requires は元の cpanfile より前に置き、その配布物が提供するモジュールを
-すべて並べる。carton は同じモジュールへの requires が複数あると最初のものを
-使うので、後ろに置くと `cpanfile` に直接書かれたモジュールの固定が効かない。
-また cpanm は `dist =>` の指定をモジュール名ごとに覚えるので、1 つだけ固定すると、
-同じ配布物の別のモジュールを要求する依存 (HTML-Parser なら、`HTML::Entities` を
-固定しても libwww-perl が要求する `HTML::HeadParser`) がそれを最新の配布物から
-入れ直してしまう。
-ただし、自分の名前のファイルを持たないモジュール (`DateTime/Infinite.pm` の中で
-宣言される `DateTime::Infinite::Past` など) は並べない。carton はファイルの有無で
-導入を確かめるので、並べると配布物が入っても「not installed」で失敗する。
-
-公開日が取れない配布物は「7 日経過した」とみなさず、解決を失敗させる
-(`minimumReleaseAgeBehaviour=timestamp-required` と同じ)。次の場合も失敗する。
-いずれも PR は作られず、workflow の失敗として見える。
-
-- 7 日以上前に公開された版が 1 つも無い配布物が新たに依存に入った
-- 固定した版より新しい版を、別の配布物が要求している
-  (その配布物側の更新が 7 日経つのを待つ)
+PR の本文には `caravan diff` (変わった版。公開者が変わった配布物はその旨も出る) と
+`caravan list --outdated` (見送った版とその理由) の出力をそのまま載せる。
 
 ジョブは 2 つに分けている。CPAN の配布物の `Makefile.PL` / `Build.PL` は任意の
-コードを実行できる。しかも 7 日待ちが防ぐのは「snapshot に載ること」だけで、
-解決の途中 (1 回目の `carton install`) では公開直後の版も一度インストールされ、
-そのコードが動く。そこで解決する `resolve` ジョブは書き込み権限も資格情報も
-持たず、成果物 (`cpanfile.snapshot` と要約) を artifact に置くだけにしている。
-さらにコンテナには解決に要るファイル (`cpanfile`・`cpanfile.snapshot`・
-スクリプト) だけを渡し、作業ツリーは渡さない。作業ツリーごと渡すと `.git/config`
-(`core.fsmonitor` など) を書き換えられ、後続の git コマンドを通じて runner 上で
-コードが動く。runner 上で動けば、master の GHA キャッシュ (deploy.yml が読む) を
-汚染する手口がある。cpan-audit.yml も毎日 CPAN の最新のコードを動かすので、
-同じく `cpanfile.snapshot` だけを渡している。
+コードを実行できる。7 日未満の版は選ぶ段階で除かれて実行されないが、7 日待ちは
+悪意のある版を完全に防ぐものではない。そこで解決する `resolve` ジョブは書き込み
+権限も資格情報も持たず、成果物 (`cpanfile.snapshot`・チェックサム・要約) を
+artifact に置くだけにしている。
+さらにコンテナには解決に要るファイルだけを渡し、作業ツリーは渡さない。作業
+ツリーごと渡すと `.git/config` (`core.fsmonitor` など) を書き換えられ、後続の
+git コマンドを通じて runner 上でコードが動く。runner 上で動けば、master の
+GHA キャッシュ (deploy.yml が読む) を汚染する手口がある。cpan-audit.yml も毎日
+CPAN の最新のコードを動かすので、同じく `cpanfile.snapshot` だけを渡している。
 PR を作る `pull-request` ジョブは App token を持つが、artifact をデータとして
 検査してコミットするだけで、何も実行しない。
 

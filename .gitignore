@@ -11,6 +11,7 @@ db/
 
 /.carmel/
 /local/
+/.caravan/
 /data/recent.pl
 /data/index-module.pl
 /data/index-article.pl

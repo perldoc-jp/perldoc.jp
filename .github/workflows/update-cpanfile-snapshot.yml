@@ -9,7 +9,6 @@ on:
   pull_request:
     paths:
       - cpanfile
-      - cpanfile.target
 
 jobs:
   update-cpanfile-snapshot:
@@ -24,22 +23,24 @@ jobs:
       with:
         ref: ${{ github.head_ref }}
 
-    - name: Check cpanfile.target
-      id: check-cpanfile-target
-      continue-on-error: true
-      run: sha256sum -c cpanfile.target
-
-    - name: Update cpanfile.snapshot and cpanfile.target
-      if: steps.check-cpanfile-target.outcome == 'failure'
+    # cpanfile を満たす版を cpanfile.snapshot に固定する。既にある固定は、cpanfile を
+    # 満たす限り動かさない。新しく選ぶ版には caravan.toml の 7 日待ちが効く。
+    # CPAN のコードが動くので、コンテナには作業ツリーを渡さない
+    # (update-cpan-deps.yml の同じ箇所を参照)
+    - name: Update cpanfile.snapshot
+      env:
+        WORK: ${{ runner.temp }}/snapshot
       run: |
         docker build . -t perl-app-image --target base
-        docker run --rm -v $(pwd):/usr/src/app perl-app-image bash -c 'carton install'
-        sha256sum cpanfile > cpanfile.target
+        mkdir -p "$WORK"
+        cp cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 caravan.toml "$WORK/"
+        docker run --rm -v "$WORK:/usr/src/app" perl-app-image caravan install
+        cp "$WORK/cpanfile.snapshot" "$WORK/cpanfile.snapshot.sha256" .
 
     - uses: stefanzweifel/git-auto-commit-action@v7.2.1
       with:
         commit_user_name: GitHub Actions
         commit_user_email: noreply@github.com
-        commit_message: Update cpanfile.snapshot and cpanfile.target
-        file_pattern: cpanfile.snapshot cpanfile.target cpanfile
+        commit_message: Update cpanfile.snapshot
+        file_pattern: cpanfile.snapshot cpanfile.snapshot.sha256
 
