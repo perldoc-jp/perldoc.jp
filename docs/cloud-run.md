@@ -974,7 +974,9 @@ Wrangler から cf へ移した後、本番でも staging でもまだ確かめ�
   (ダッシュボードで登録) にデプロイが触れないこと
 - version の切り替えによるロールバック (「運用」の「Worker のロールバック」)
 - deploy のログに出る項目 (`Subject` など。下の「WORKER_ID の調べ方」)
-- deploy-worker.yml の Node.js 26 での動作 (手元の確認は Node.js 22)
+
+deploy-worker.yml と同じ Node.js 26 でのビルドと `deploy.sh --dry-run` は、test.yml の
+worker-test が毎回通している。
 
 #### Cloud Run の IAM 認証
 
